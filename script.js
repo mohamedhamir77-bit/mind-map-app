@@ -8279,7 +8279,10 @@ function applyCloudData(cloudData) {
 
     displayTopics();
 
-    if (currentTopic) {
+    if (taskLibraryPage.style.display === "block" ||
+        taskPanelPage.style.display === "block") {
+      if (taskCloud.ready) refreshTaskCloudView();
+    } else if (currentTopic) {
       openTopic(currentTopic);
     }
   } finally {
@@ -8290,13 +8293,12 @@ function applyCloudData(cloudData) {
 async function syncLatestFromCloud() {
   const cloudData = await loadUserDataFromCloud();
 
-  if (!cloudData) {
-    return;
+  if (cloudData) {
+    applyCloudData(cloudData);
+    console.log("Latest library loaded from cloud");
   }
 
-  applyCloudData(cloudData);
-
-  console.log("Latest library loaded from cloud");
+  await syncTasksWithCloud();
 }
 
 async function updateLoginStatus() {
@@ -8321,7 +8323,6 @@ async function updateLoginStatus() {
   await syncLatestFromCloud();
 }
 
-updateLoginStatus();
 async function saveUserDataToCloud() {
   const {
     data: { user },
@@ -8473,12 +8474,19 @@ async function loadUserDataFromCloud() {
   return data.data;
 }
 loginBtn.addEventListener("click", async function () {
+  if (taskAuthChanging) return;
+  taskAuthChanging = true;
+  resetTaskCloudSession();
+
   const { data, error } = await supabaseClient.auth.signInWithPassword({
     email: loginEmail.value,
     password: loginPassword.value,
   });
 
+  taskAuthChanging = false;
+
   if (error) {
+    syncTasksWithCloud();
     alert("Sign in failed: " + error.message);
     return;
   }
@@ -8496,9 +8504,15 @@ loginBtn.addEventListener("click", async function () {
   console.log("Signed in user:", data.user);
 });
 logoutBtn.addEventListener("click", async function () {
+  if (taskAuthChanging) return;
+  taskAuthChanging = true;
+  resetTaskCloudSession();
+
   const { error } = await supabaseClient.auth.signOut();
+  taskAuthChanging = false;
 
   if (error) {
+    syncTasksWithCloud();
     alert("Sign out failed: " + error.message);
     return;
   }
@@ -10522,3 +10536,2683 @@ canvasViewport.addEventListener(
   },
   { passive: false },
 );
+/* ========================================
+   TASK PANEL NAVIGATION
+======================================== */
+
+const taskLibraryPage =
+  document.getElementById("taskLibraryPage");
+
+const taskPanelPage =
+  document.getElementById("taskPanelPage");
+
+const taskPanelList =
+  document.getElementById("taskPanelList");
+
+const taskPanelTitle =
+  document.getElementById("taskPanelTitle");
+
+let currentTaskTopic = null;
+
+function hideTaskPages() {
+  taskLibraryPage.style.display = "none";
+  taskPanelPage.style.display = "none";
+}
+
+function showTaskLibrary() {
+  if (!taskCloud.ready || taskAuthChanging) {
+    alert("Sign in and wait for your cloud tasks to load.");
+    syncTasksWithCloud();
+    return;
+  }
+
+  topicPage.style.display = "none";
+  topicList.style.display = "none";
+  libraryToolbar.style.display = "none";
+
+  taskPanelPage.style.display = "none";
+  taskLibraryPage.style.display = "block";
+
+  taskPanelList.innerHTML = "";
+  renderAllTasksDashboard();
+  topics.forEach(function (topic) {
+    const card = document.createElement("button");
+
+    card.type = "button";
+    card.className = "task-topic-card";
+
+    card.textContent = "✓ " + topic;
+
+    card.addEventListener("click", function () {
+      openTaskPanel(topic);
+    });
+
+    taskPanelList.appendChild(card);
+  });
+
+  if (topics.length === 0) {
+    taskPanelList.textContent =
+      "Create a mind map to get started.";
+  }
+
+  window.scrollTo(0, 0);
+}
+
+function openTaskPanel(topic) {
+  if (!taskCloud.ready || taskAuthChanging) {
+    alert("Sign in and wait for your cloud tasks to load.");
+    syncTasksWithCloud();
+    return;
+  }
+
+  if (!topics.includes(topic)) {
+    return;
+  }
+
+  currentTaskTopic = topic;
+
+  topicPage.style.display = "none";
+  topicList.style.display = "none";
+  libraryToolbar.style.display = "none";
+
+  taskLibraryPage.style.display = "none";
+  taskPanelPage.style.display = "block";
+
+  taskPanelTitle.textContent = topic;
+  setTaskFormExpanded(false);
+  resetTaskView();
+  renderTaskItems();
+
+  window.scrollTo(0, 0);
+}
+
+document
+  .getElementById("openTaskLibraryBtn")
+  .addEventListener("click", showTaskLibrary);
+
+document
+  .getElementById("openCurrentTaskPanelBtn")
+  .addEventListener("click", function () {
+    if (currentTopic) {
+      openTaskPanel(currentTopic);
+    }
+  });
+
+document
+  .getElementById("taskPanelBackBtn")
+  .addEventListener("click", showTaskLibrary);
+
+document
+  .getElementById("taskLibraryBackBtn")
+  .addEventListener("click", function () {
+    hideTaskPages();
+
+    libraryToolbar.style.display = "flex";
+    topicList.style.display = "block";
+
+    displayTopics();
+
+    window.scrollTo(0, 0);
+  });
+
+document
+  .getElementById("taskOpenMindMapBtn")
+  .addEventListener("click", function () {
+    if (
+      currentTaskTopic &&
+      topics.includes(currentTaskTopic)
+    ) {
+      hideTaskPages();
+
+      openTopic(currentTaskTopic);
+
+      window.scrollTo(0, 0);
+    }
+  });
+  /* ========================================
+   TASK PANEL MANAGEMENT
+======================================== */
+
+const taskItemsList =
+  document.getElementById("taskItemsList");
+
+const taskCreateForm =
+  document.getElementById("taskCreateForm");
+
+const taskNameInput =
+  document.getElementById("taskNameInput");
+
+const taskPriorityInput =
+  document.getElementById("taskPriorityInput");
+
+const taskDueDateInput =
+  document.getElementById("taskDueDateInput");
+
+const taskNotesInput =
+  document.getElementById("taskNotesInput");
+
+const taskProgressText =
+  document.getElementById("taskProgressText");
+
+const taskProgressBar =
+  document.getElementById("taskProgressBar");
+
+let topicTasks = Object.create(null);
+
+function getCurrentTopicTasks() {
+  if (!Array.isArray(topicTasks[currentTaskTopic])) {
+    topicTasks[currentTaskTopic] = [];
+  }
+
+  return topicTasks[currentTaskTopic];
+}
+
+function saveTopicTasks() {
+  markTaskCloudDirty();
+}
+
+taskCreateForm.addEventListener("submit", function (event) {
+  event.preventDefault();
+
+  if (!currentTaskTopic) {
+    return;
+  }
+
+  const name = taskNameInput.value.trim();
+
+  if (!name) {
+    return;
+  }
+
+  getCurrentTopicTasks().push({
+    id: Date.now() + "-" + Math.random().toString(36).slice(2),
+    name: name,
+    priority: taskPriorityInput.value,
+    dueDate: taskDueDateInput.value,
+    notes: taskNotesInput.value.trim(),
+    completed: false
+  });
+
+  saveTopicTasks();
+
+  taskCreateForm.reset();
+  setTaskFormExpanded(false);
+
+  renderTaskItems();
+});
+
+function renderTaskItems() {
+  const tasks = getCurrentTopicTasks();
+
+  taskItemsList.innerHTML = "";
+
+  const completed = tasks.filter(function (task) {
+    return task.completed;
+  }).length;
+
+  const percentage = tasks.length
+    ? Math.round(completed / tasks.length * 100)
+    : 0;
+
+  taskProgressText.textContent =
+    completed + " of " + tasks.length +
+    " tasks completed (" + percentage + "%)";
+
+  taskProgressBar.style.width = percentage + "%";
+
+  if (!tasks.length) {
+    taskResultsText.textContent = "0 tasks";
+    taskItemsList.textContent = "No tasks yet.";
+    return;
+  }
+
+  const visibleTasks = getVisibleTasks(tasks);
+
+  taskResultsText.textContent =
+    "Showing " + visibleTasks.length +
+    " of " + tasks.length + " tasks";
+
+  if (!visibleTasks.length) {
+    taskItemsList.textContent =
+      "No tasks match your search or filters.";
+
+    return;
+  }
+
+  visibleTasks.forEach(function (task) {
+
+    const row = document.createElement("div");
+
+    row.className = "task-item";
+    row.dataset.taskId = task.id;
+
+    if (task.completed) {
+      row.classList.add("task-completed");
+    }
+
+    const checkbox = document.createElement("input");
+
+    checkbox.type = "checkbox";
+    checkbox.checked = task.completed;
+    checkbox.setAttribute("aria-label", "Complete " + task.name);
+
+    checkbox.addEventListener("change", function () {
+      task.completed = checkbox.checked;
+
+      saveTopicTasks();
+      renderTaskItems();
+    });
+
+    const details = document.createElement("div");
+
+    details.className = "task-item-details";
+
+    const title = document.createElement("div");
+
+    title.className = "task-item-title";
+    title.textContent = task.name;
+
+    const priority = document.createElement("span");
+
+    priority.className =
+      "task-priority task-priority-" +
+      task.priority.toLowerCase();
+
+    priority.textContent = task.priority + " priority";
+
+    details.appendChild(title);
+    details.appendChild(priority);
+
+    if (task.dueDate) {
+      const date = document.createElement("div");
+
+      date.className = "task-due-date";
+      date.textContent =
+  "Due: " + task.dueDate.split("-").reverse().join("/");
+
+      details.appendChild(date);
+    }
+
+    if (task.notes) {
+      const notes = document.createElement("div");
+
+      notes.className = "task-notes";
+      notes.textContent = task.notes;
+
+      details.appendChild(notes);
+    }
+       details.appendChild(renderSubtasks(task));
+
+    const actions = document.createElement("div");
+
+    actions.className = "task-item-actions";
+        if (
+      taskSortInput.value === "manual" &&
+      taskFilterInput.value === "all" &&
+      !taskSearchInput.value.trim()
+    ) {
+      addTaskReorderButtons(actions, task);
+    }
+
+    const editBtn = document.createElement("button");
+
+    editBtn.type = "button";
+    editBtn.textContent = "Edit";
+
+    editBtn.addEventListener("click", function () {
+      editTopicTask(task);
+    });
+
+    const deleteBtn = document.createElement("button");
+
+    deleteBtn.type = "button";
+    deleteBtn.textContent = "Delete";
+    deleteBtn.className = "task-delete-btn";
+
+    deleteBtn.addEventListener("click", function () {
+      if (!confirm("Delete this task?")) {
+        return;
+      }
+
+      topicTasks[currentTaskTopic] =
+        getCurrentTopicTasks().filter(function (item) {
+          return item.id !== task.id;
+        });
+
+      saveTopicTasks();
+      renderTaskItems();
+    });
+
+    actions.appendChild(editBtn);
+    actions.appendChild(deleteBtn);
+
+    row.appendChild(checkbox);
+    row.appendChild(details);
+    row.appendChild(actions);
+
+    taskItemsList.appendChild(row);
+  });
+}
+
+function editTopicTask(task) {
+  const name = prompt("Edit task name:", task.name);
+
+  if (name === null || !name.trim()) {
+    return;
+  }
+
+  const priority = prompt(
+    "Priority: Low, Normal or High",
+    task.priority
+  );
+
+  if (priority === null) {
+    return;
+  }
+
+  const normalisedPriority =
+    ["Low", "Normal", "High"].find(function (value) {
+      return value.toLowerCase() ===
+        priority.trim().toLowerCase();
+    });
+
+  if (!normalisedPriority) {
+    alert("Please enter Low, Normal or High.");
+    return;
+  }
+
+  const dueDate = prompt(
+    "Due date (YYYY-MM-DD), or leave blank:",
+    task.dueDate
+  );
+
+  if (dueDate === null) {
+    return;
+  }
+
+  if (dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+    alert("Please use YYYY-MM-DD.");
+    return;
+  }
+
+  const notes = prompt("Edit notes:", task.notes);
+
+  if (notes === null) {
+    return;
+  }
+
+  task.name = name.trim();
+  task.priority = normalisedPriority;
+  task.dueDate = dueDate;
+  task.notes = notes.trim();
+
+  saveTopicTasks();
+  renderTaskItems();
+}
+/* ========================================
+   COLLAPSIBLE TASK CREATION FORM
+======================================== */
+
+const toggleTaskFormBtn =
+  document.getElementById("toggleTaskFormBtn");
+
+function setTaskFormExpanded(expanded) {
+  taskCreateForm.hidden = !expanded;
+
+  toggleTaskFormBtn.textContent = expanded
+    ? "− Close Task Form"
+    : "+ Add New Task";
+
+  toggleTaskFormBtn.setAttribute(
+    "aria-expanded",
+    String(expanded)
+  );
+}
+
+toggleTaskFormBtn.addEventListener("click", function () {
+  const expanded = taskCreateForm.hidden;
+
+  setTaskFormExpanded(expanded);
+
+  if (expanded) {
+    taskNameInput.focus();
+  }
+});
+/* ========================================
+   NESTED SUBTASK MANAGEMENT
+======================================== */
+
+const expandedSubtaskIds = new Set();
+
+function getSubtaskProgress(task) {
+  let total = 0;
+  let completed = 0;
+
+  const children = Array.isArray(task.subtasks)
+    ? task.subtasks
+    : [];
+
+  children.forEach(function (child) {
+    total++;
+
+    if (child.completed) {
+      completed++;
+    }
+
+    const nested = getSubtaskProgress(child);
+
+    total += nested.total;
+    completed += nested.completed;
+  });
+
+  return {
+    total: total,
+    completed: completed
+  };
+}
+
+function renderSubtasks(task, depth = 0) {
+  if (!Array.isArray(task.subtasks)) {
+    task.subtasks = [];
+  }
+
+  const container = document.createElement("div");
+
+  container.className = "subtask-container";
+
+  const progress = getSubtaskProgress(task);
+
+  const expanded = expandedSubtaskIds.has(task.id);
+
+  /* EXPAND / COLLAPSE */
+
+  const toggle = document.createElement("button");
+
+  toggle.type = "button";
+  toggle.className = "subtask-toggle";
+
+  toggle.textContent =
+    (expanded ? "▾ " : "▸ ") +
+    "Subtasks (" +
+    progress.completed + "/" +
+    progress.total + ")";
+
+  toggle.setAttribute(
+    "aria-expanded",
+    String(expanded)
+  );
+
+  toggle.addEventListener("click", function () {
+    if (expandedSubtaskIds.has(task.id)) {
+      expandedSubtaskIds.delete(task.id);
+    } else {
+      expandedSubtaskIds.add(task.id);
+    }
+
+    renderTaskItems();
+  });
+
+  container.appendChild(toggle);
+
+  /* PROGRESS BAR */
+
+  if (progress.total > 0) {
+    const track = document.createElement("div");
+
+    track.className = "subtask-progress-track";
+
+    const bar = document.createElement("div");
+
+    bar.className = "subtask-progress-bar";
+
+    bar.style.width =
+      Math.round(
+        progress.completed / progress.total * 100
+      ) + "%";
+
+    track.appendChild(bar);
+    container.appendChild(track);
+  }
+
+  if (!expanded) {
+    return container;
+  }
+
+  /* INDIVIDUAL TASK CONTROLS */
+
+  if (depth === 0 && task.subtasks.length > 0) {
+    container.appendChild(
+      renderIndividualTaskControls(task)
+    );
+  }
+
+  /* RENDER CHILD SUBTASKS */
+
+  task.subtasks.forEach(function (subtask, index) {
+
+    const branch = document.createElement("div");
+
+    branch.className = "subtask-branch";
+
+    const row = document.createElement("div");
+
+    row.className = "subtask-row";
+
+    /* COMPLETION CHECKBOX */
+
+    const checkbox = document.createElement("input");
+
+    checkbox.type = "checkbox";
+    checkbox.checked = subtask.completed;
+
+    checkbox.setAttribute(
+      "aria-label",
+      "Complete " + subtask.name
+    );
+
+    checkbox.addEventListener("change", function () {
+      subtask.completed = checkbox.checked;
+
+      saveTopicTasks();
+      renderTaskItems();
+    });
+
+    /* SUBTASK NAME */
+
+    const name = document.createElement("span");
+
+    name.className = "subtask-name";
+    name.textContent = subtask.name;
+
+    if (subtask.completed) {
+      name.classList.add("subtask-completed");
+    }
+
+    /* ACTION BUTTONS */
+
+    const actions = document.createElement("div");
+
+    actions.className = "subtask-actions";
+
+    /* MOVE UP */
+
+    const upBtn = document.createElement("button");
+
+    upBtn.type = "button";
+    upBtn.textContent = "↑";
+    upBtn.title = "Move up";
+    upBtn.disabled = index === 0;
+
+    upBtn.addEventListener("click", function () {
+      if (index === 0) {
+        return;
+      }
+
+      const previous = task.subtasks[index - 1];
+
+      task.subtasks[index - 1] = subtask;
+      task.subtasks[index] = previous;
+
+      saveTopicTasks();
+      renderTaskItems();
+    });
+
+    /* MOVE DOWN */
+
+    const downBtn = document.createElement("button");
+
+    downBtn.type = "button";
+    downBtn.textContent = "↓";
+    downBtn.title = "Move down";
+
+    downBtn.disabled =
+      index === task.subtasks.length - 1;
+
+    downBtn.addEventListener("click", function () {
+      if (index >= task.subtasks.length - 1) {
+        return;
+      }
+
+      const next = task.subtasks[index + 1];
+
+      task.subtasks[index + 1] = subtask;
+      task.subtasks[index] = next;
+
+      saveTopicTasks();
+      renderTaskItems();
+    });
+
+    /* EDIT */
+
+    const editBtn = document.createElement("button");
+
+    editBtn.type = "button";
+    editBtn.textContent = "Edit";
+
+    editBtn.addEventListener("click", function () {
+      const updatedName = prompt(
+        "Edit subtask:",
+        subtask.name
+      );
+
+      if (
+        updatedName === null ||
+        !updatedName.trim()
+      ) {
+        return;
+      }
+
+      subtask.name = updatedName.trim();
+
+      saveTopicTasks();
+      renderTaskItems();
+    });
+
+    /* DELETE */
+
+    const deleteBtn = document.createElement("button");
+
+    deleteBtn.type = "button";
+    deleteBtn.textContent = "×";
+    deleteBtn.className = "subtask-delete-btn";
+
+    deleteBtn.setAttribute(
+      "aria-label",
+      "Delete subtask"
+    );
+
+    deleteBtn.addEventListener("click", function () {
+      const nested = getSubtaskProgress(subtask);
+
+      const message = nested.total > 0
+        ? "Delete this subtask and all its " +
+          nested.total + " nested subtasks?"
+        : "Delete this subtask?";
+
+      if (!confirm(message)) {
+        return;
+      }
+
+      task.subtasks = task.subtasks.filter(
+        function (item) {
+          return item.id !== subtask.id;
+        }
+      );
+
+      saveTopicTasks();
+      renderTaskItems();
+    });
+
+    actions.appendChild(upBtn);
+    actions.appendChild(downBtn);
+    actions.appendChild(editBtn);
+    actions.appendChild(deleteBtn);
+
+    row.appendChild(checkbox);
+    row.appendChild(name);
+    row.appendChild(actions);
+
+    branch.appendChild(row);
+    branch.appendChild(renderSubtaskNotes(subtask));
+
+    /* RECURSIVE NESTED SUBTASKS */
+
+    branch.appendChild(
+      renderSubtasks(subtask, depth + 1)
+    );
+
+    container.appendChild(branch);
+  });
+
+  /* ADD A NEW SUBTASK */
+
+  const form = document.createElement("form");
+
+  form.className = "subtask-add-form";
+
+  const input = document.createElement("input");
+
+  input.type = "text";
+  input.placeholder = "Enter a subtask...";
+  input.required = true;
+
+  const addBtn = document.createElement("button");
+
+  addBtn.type = "submit";
+  addBtn.textContent = "+ Add Subtask";
+
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+
+    const name = input.value.trim();
+
+    if (!name) {
+      return;
+    }
+
+    task.subtasks.push({
+      id: Date.now() + "-" +
+        Math.random().toString(36).slice(2),
+
+      name: name,
+
+      completed: false,
+
+      subtasks: []
+    });
+
+    expandedSubtaskIds.add(task.id);
+
+    saveTopicTasks();
+    renderTaskItems();
+  });
+
+  form.appendChild(input);
+  form.appendChild(addBtn);
+
+  container.appendChild(form);
+
+  return container;
+}
+/* ========================================
+   SUBTASK NOTES
+======================================== */
+
+const expandedSubtaskNoteIds = new Set();
+
+function renderSubtaskNotes(subtask) {
+  const container = document.createElement("div");
+
+  container.className = "subtask-notes-container";
+
+  const hasNotes = Boolean(
+    subtask.notes && subtask.notes.trim()
+  );
+
+  const expanded =
+    expandedSubtaskNoteIds.has(subtask.id);
+
+  /* NOTES TOGGLE BUTTON */
+
+  const toggle = document.createElement("button");
+
+  toggle.type = "button";
+  toggle.className = "subtask-notes-toggle";
+
+  toggle.textContent = expanded
+    ? "▾ Hide Notes"
+    : hasNotes
+      ? "▸ 📝 View Notes"
+      : "+ Add Notes";
+
+  toggle.setAttribute(
+    "aria-expanded",
+    String(expanded)
+  );
+
+  toggle.addEventListener("click", function () {
+    if (expandedSubtaskNoteIds.has(subtask.id)) {
+      expandedSubtaskNoteIds.delete(subtask.id);
+    } else {
+      expandedSubtaskNoteIds.add(subtask.id);
+    }
+
+    renderTaskItems();
+  });
+
+  container.appendChild(toggle);
+
+  if (!expanded) {
+    return container;
+  }
+
+  /* NOTES PANEL */
+
+  const panel = document.createElement("div");
+
+  panel.className = "subtask-notes-panel";
+
+  function showEditor() {
+    panel.innerHTML = "";
+
+    const textarea = document.createElement("textarea");
+
+    textarea.className = "subtask-notes-editor";
+
+    textarea.placeholder =
+      "Enter notes, explanations or references...";
+
+    textarea.value = subtask.notes || "";
+
+    textarea.rows = 5;
+
+    textarea.setAttribute(
+      "aria-label",
+      "Notes for " + subtask.name
+    );
+
+    const actions = document.createElement("div");
+
+    actions.className = "subtask-notes-actions";
+
+    /* SAVE NOTES */
+
+    const saveBtn = document.createElement("button");
+
+    saveBtn.type = "button";
+    saveBtn.textContent = "Save Notes";
+    saveBtn.className = "subtask-notes-save";
+
+    saveBtn.addEventListener("click", function () {
+      subtask.notes = textarea.value.trim();
+
+      saveTopicTasks();
+      renderTaskItems();
+    });
+
+    /* CANCEL EDITING */
+
+    const cancelBtn = document.createElement("button");
+
+    cancelBtn.type = "button";
+    cancelBtn.textContent = "Cancel";
+
+    cancelBtn.addEventListener("click", function () {
+      if (!subtask.notes) {
+        expandedSubtaskNoteIds.delete(subtask.id);
+      }
+
+      renderTaskItems();
+    });
+
+    actions.appendChild(saveBtn);
+    actions.appendChild(cancelBtn);
+
+    panel.appendChild(textarea);
+    panel.appendChild(actions);
+  }
+
+  if (hasNotes) {
+
+    /* DISPLAY SAVED NOTES */
+
+    const notesText = document.createElement("div");
+
+    notesText.className = "subtask-notes-text";
+    notesText.textContent = subtask.notes;
+
+    const actions = document.createElement("div");
+
+    actions.className = "subtask-notes-actions";
+
+    /* EDIT NOTES */
+
+    const editBtn = document.createElement("button");
+
+    editBtn.type = "button";
+    editBtn.textContent = "Edit Notes";
+
+    editBtn.addEventListener("click", showEditor);
+
+    /* REMOVE NOTES */
+
+    const removeBtn = document.createElement("button");
+
+    removeBtn.type = "button";
+    removeBtn.textContent = "Remove Notes";
+
+    removeBtn.className = "subtask-notes-remove";
+
+    removeBtn.addEventListener("click", function () {
+      if (!confirm("Remove notes from this subtask?")) {
+        return;
+      }
+
+      subtask.notes = "";
+
+      expandedSubtaskNoteIds.delete(subtask.id);
+
+      saveTopicTasks();
+      renderTaskItems();
+    });
+
+    actions.appendChild(editBtn);
+    actions.appendChild(removeBtn);
+
+    panel.appendChild(notesText);
+    panel.appendChild(actions);
+
+  } else {
+    showEditor();
+  }
+
+  container.appendChild(panel);
+
+  return container;
+}
+/* ========================================
+   TASK SEARCH, FILTERS AND SORTING
+======================================== */
+
+const taskSearchInput =
+  document.getElementById("taskSearchInput");
+
+const taskFilterInput =
+  document.getElementById("taskFilterInput");
+
+const taskSortInput =
+  document.getElementById("taskSortInput");
+
+const taskResultsText =
+  document.getElementById("taskResultsText");
+
+const clearTaskFiltersBtn =
+  document.getElementById("clearTaskFiltersBtn");
+
+/* RESET TASK VIEW */
+
+function resetTaskView() {
+  taskSearchInput.value = "";
+  taskFilterInput.value = "all";
+  taskSortInput.value = "manual";
+}
+
+/* LOCAL DATE */
+
+function getTaskTodayDate() {
+  const now = new Date();
+
+  const year = now.getFullYear();
+
+  const month = String(
+    now.getMonth() + 1
+  ).padStart(2, "0");
+
+  const day = String(
+    now.getDate()
+  ).padStart(2, "0");
+
+  return year + "-" + month + "-" + day;
+}
+
+/* OVERDUE TASKS */
+
+function isTaskOverdue(task) {
+  return Boolean(
+    !task.completed &&
+    task.dueDate &&
+    task.dueDate < getTaskTodayDate()
+  );
+}
+
+/* RECURSIVE SEARCH */
+
+function taskMatchesSearch(task, query) {
+  const searchableText = [
+    task.name || "",
+    task.notes || ""
+  ].join(" ").toLowerCase();
+
+  if (searchableText.includes(query)) {
+    return true;
+  }
+
+  const children = Array.isArray(task.subtasks)
+    ? task.subtasks
+    : [];
+
+  return children.some(function (child) {
+    return taskMatchesSearch(child, query);
+  });
+}
+
+/* EXPAND MATCHING SEARCH BRANCHES */
+
+function expandTaskSearchMatches(task, query) {
+  const children = Array.isArray(task.subtasks)
+    ? task.subtasks
+    : [];
+
+  children.forEach(function (child) {
+    if (taskMatchesSearch(child, query)) {
+
+      expandedSubtaskIds.add(task.id);
+
+      if (
+        child.notes &&
+        child.notes.toLowerCase().includes(query)
+      ) {
+        expandedSubtaskNoteIds.add(child.id);
+      }
+
+      expandTaskSearchMatches(child, query);
+    }
+  });
+}
+
+/* FILTER AND SORT TASKS */
+
+function getVisibleTasks(tasks) {
+  const query =
+    taskSearchInput.value.trim().toLowerCase();
+
+  const filter = taskFilterInput.value;
+  const sort = taskSortInput.value;
+
+  let result = tasks.filter(function (task) {
+
+    if (
+      query &&
+      !taskMatchesSearch(task, query)
+    ) {
+      return false;
+    }
+
+    switch (filter) {
+
+      case "outstanding":
+        return !task.completed;
+
+      case "completed":
+        return task.completed;
+
+      case "high":
+        return task.priority === "High";
+
+      case "overdue":
+        return isTaskOverdue(task);
+
+      default:
+        return true;
+    }
+  });
+
+  const priorityRank = {
+    High: 1,
+    Normal: 2,
+    Low: 3
+  };
+
+  function getCreatedTime(task) {
+    return Number(
+      String(task.id).split("-")[0]
+    ) || 0;
+  }
+
+  switch (sort) {
+
+    case "due":
+      result.sort(function (a, b) {
+        return (a.dueDate || "9999-12-31")
+          .localeCompare(
+            b.dueDate || "9999-12-31"
+          );
+      });
+      break;
+
+    case "priority":
+      result.sort(function (a, b) {
+        return (
+          (priorityRank[a.priority] || 2) -
+          (priorityRank[b.priority] || 2)
+        );
+      });
+      break;
+
+    case "newest":
+      result.sort(function (a, b) {
+        return getCreatedTime(b) -
+          getCreatedTime(a);
+      });
+      break;
+
+    case "oldest":
+      result.sort(function (a, b) {
+        return getCreatedTime(a) -
+          getCreatedTime(b);
+      });
+      break;
+
+    case "name":
+      result.sort(function (a, b) {
+        return a.name.localeCompare(b.name);
+      });
+      break;
+  }
+
+  if (query) {
+    result.forEach(function (task) {
+      expandTaskSearchMatches(task, query);
+    });
+  }
+
+  return result;
+}
+
+/* MAIN TASK REORDERING */
+
+function addTaskReorderButtons(actions, task) {
+  const tasks = getCurrentTopicTasks();
+
+  const index = tasks.findIndex(function (item) {
+    return item.id === task.id;
+  });
+
+  function moveTask(direction) {
+    const newIndex = index + direction;
+
+    if (
+      index < 0 ||
+      newIndex < 0 ||
+      newIndex >= tasks.length
+    ) {
+      return;
+    }
+
+    const otherTask = tasks[newIndex];
+
+    tasks[newIndex] = task;
+    tasks[index] = otherTask;
+
+    saveTopicTasks();
+    renderTaskItems();
+  }
+
+  const upBtn = document.createElement("button");
+
+  upBtn.type = "button";
+  upBtn.textContent = "↑";
+  upBtn.title = "Move task up";
+  upBtn.setAttribute("aria-label", "Move task up");
+  upBtn.className = "task-reorder-btn";
+  upBtn.disabled = index <= 0;
+
+  upBtn.addEventListener("click", function () {
+    moveTask(-1);
+  });
+
+  const downBtn = document.createElement("button");
+
+  downBtn.type = "button";
+  downBtn.textContent = "↓";
+  downBtn.title = "Move task down";
+  downBtn.setAttribute("aria-label", "Move task down");
+  downBtn.className = "task-reorder-btn";
+
+  downBtn.disabled =
+    index < 0 || index >= tasks.length - 1;
+
+  downBtn.addEventListener("click", function () {
+    moveTask(1);
+  });
+
+  actions.appendChild(upBtn);
+  actions.appendChild(downBtn);
+}
+
+/* CONTROL EVENTS */
+
+taskSearchInput.addEventListener(
+  "input",
+  renderTaskItems
+);
+
+taskFilterInput.addEventListener(
+  "change",
+  renderTaskItems
+);
+
+taskSortInput.addEventListener(
+  "change",
+  renderTaskItems
+);
+
+clearTaskFiltersBtn.addEventListener(
+  "click",
+  function () {
+    resetTaskView();
+    renderTaskItems();
+  }
+);
+
+/* ========================================
+   INDIVIDUAL TASK EXPANSION CONTROLS
+======================================== */
+
+function renderIndividualTaskControls(task) {
+
+  const controls = document.createElement("div");
+
+  controls.className = "individual-task-controls";
+
+  /* WALK THROUGH DESCENDANTS */
+
+  function walkDescendants(parent, callback) {
+
+    const children = Array.isArray(parent.subtasks)
+      ? parent.subtasks
+      : [];
+
+    children.forEach(function (child) {
+
+      callback(child);
+
+      walkDescendants(child, callback);
+
+    });
+  }
+
+  /* CREATE CONTROL BUTTON */
+
+  function addControl(label, className, action) {
+
+    const button = document.createElement("button");
+
+    button.type = "button";
+    button.textContent = label;
+    button.className = className;
+
+    button.addEventListener("click", function () {
+
+      action();
+
+      renderTaskItems();
+
+    });
+
+    controls.appendChild(button);
+  }
+
+  /* EXPAND ALL DESCENDANTS */
+
+  addControl(
+    "▾ Expand All",
+    "individual-expand-btn",
+    function () {
+
+      expandedSubtaskIds.add(task.id);
+
+      walkDescendants(task, function (child) {
+
+        if (
+          Array.isArray(child.subtasks) &&
+          child.subtasks.length > 0
+        ) {
+          expandedSubtaskIds.add(child.id);
+        }
+
+      });
+    }
+  );
+
+  /* COLLAPSE ALL DESCENDANTS */
+
+  addControl(
+    "▸ Collapse All",
+    "individual-collapse-btn",
+    function () {
+
+      taskSearchInput.value = "";
+
+      walkDescendants(task, function (child) {
+
+        expandedSubtaskIds.delete(child.id);
+
+      });
+
+      expandedSubtaskIds.delete(task.id);
+    }
+  );
+
+  /* REVEAL BRANCHES CONTAINING NOTES */
+
+  function revealNotes(parent) {
+
+    let containsNotes = false;
+
+    const children = Array.isArray(parent.subtasks)
+      ? parent.subtasks
+      : [];
+
+    children.forEach(function (child) {
+
+      const hasNotes = Boolean(
+        child.notes && child.notes.trim()
+      );
+
+      if (hasNotes) {
+
+        expandedSubtaskNoteIds.add(child.id);
+
+      }
+
+      const nestedNotes = revealNotes(child);
+
+      if (hasNotes || nestedNotes) {
+
+        expandedSubtaskIds.add(parent.id);
+
+        containsNotes = true;
+      }
+
+    });
+
+    return containsNotes;
+  }
+
+  /* SHOW ALL NOTES FOR THIS TASK */
+
+  addControl(
+    "📝 Show Notes",
+    "individual-show-notes-btn",
+    function () {
+
+      revealNotes(task);
+
+    }
+  );
+
+  /* HIDE ALL NOTES FOR THIS TASK */
+
+  addControl(
+    "Hide Notes",
+    "individual-hide-notes-btn",
+    function () {
+
+      taskSearchInput.value = "";
+
+      walkDescendants(task, function (child) {
+
+        expandedSubtaskNoteIds.delete(child.id);
+
+      });
+
+    }
+  );
+
+  return controls;
+}
+/* ========================================
+   ALL TASKS DASHBOARD
+======================================== */
+
+let dashboardSelectedFilter = "outstanding";
+
+const dashboardSummaryTiles =
+  document.getElementById("dashboardSummaryTiles");
+
+const dashboardSearchInput =
+  document.getElementById("dashboardSearchInput");
+
+const dashboardResetBtn =
+  document.getElementById("dashboardResetBtn");
+
+const dashboardOverviewTitle =
+  document.getElementById("dashboardOverviewTitle");
+
+const dashboardResultsText =
+  document.getElementById("dashboardResultsText");
+
+const dashboardTaskResults =
+  document.getElementById("dashboardTaskResults");
+
+/* COLLECT TASKS FROM ALL EXISTING TOPICS */
+
+function getAllDashboardTasks() {
+
+  const result = [];
+
+  topics.forEach(function (topic) {
+
+    const tasks = Array.isArray(topicTasks[topic])
+      ? topicTasks[topic]
+      : [];
+
+    tasks.forEach(function (task) {
+
+      result.push({
+        topic: topic,
+        task: task
+      });
+
+    });
+
+  });
+
+  return result;
+}
+
+/* DATE HELPERS */
+
+function getDashboardFutureDate(days) {
+
+  const date = new Date();
+
+  date.setDate(date.getDate() + days);
+
+  const year = date.getFullYear();
+
+  const month = String(
+    date.getMonth() + 1
+  ).padStart(2, "0");
+
+  const day = String(
+    date.getDate()
+  ).padStart(2, "0");
+
+  return year + "-" + month + "-" + day;
+}
+
+/* DASHBOARD FILTER DEFINITIONS */
+
+const dashboardFilters = [
+
+  {
+    id: "all",
+    label: "Total Tasks",
+    icon: "▤",
+    colour: "#2563eb"
+  },
+
+  {
+    id: "outstanding",
+    label: "Outstanding",
+    icon: "◷",
+    colour: "#d97706"
+  },
+
+  {
+    id: "completed",
+    label: "Completed",
+    icon: "✓",
+    colour: "#15803d"
+  },
+
+  {
+    id: "overdue",
+    label: "Overdue",
+    icon: "!",
+    colour: "#dc2626"
+  },
+
+  {
+    id: "high",
+    label: "High Priority",
+    icon: "⚑",
+    colour: "#9333ea"
+  },
+
+  {
+    id: "today",
+    label: "Due Today",
+    icon: "◉",
+    colour: "#ea580c"
+  },
+
+  {
+    id: "upcoming",
+    label: "Next 7 Days",
+    icon: "▦",
+    colour: "#0891b2"
+  },
+
+  {
+    id: "nodate",
+    label: "No Due Date",
+    icon: "—",
+    colour: "#64748b"
+  }
+
+];
+
+/* FILTER INDIVIDUAL TASKS */
+
+function matchesDashboardFilter(task, filter) {
+
+  const today = getTaskTodayDate();
+
+  const nextWeek = getDashboardFutureDate(7);
+
+  switch (filter) {
+
+    case "outstanding":
+      return !task.completed;
+
+    case "completed":
+      return Boolean(task.completed);
+
+    case "overdue":
+      return isTaskOverdue(task);
+
+    case "high":
+      return !task.completed &&
+        task.priority === "High";
+
+    case "today":
+      return !task.completed &&
+        task.dueDate === today;
+
+    case "upcoming":
+      return !task.completed &&
+        task.dueDate &&
+        task.dueDate > today &&
+        task.dueDate <= nextWeek;
+
+    case "nodate":
+      return !task.completed &&
+        !task.dueDate;
+
+    default:
+      return true;
+  }
+}
+/* RENDER CLICKABLE SUMMARY TILES */
+
+function renderDashboardTiles(entries) {
+
+  dashboardSummaryTiles.innerHTML = "";
+
+  dashboardFilters.forEach(function (filter) {
+
+    const count = entries.filter(function (entry) {
+
+      return matchesDashboardFilter(
+        entry.task,
+        filter.id
+      );
+
+    }).length;
+
+    const tile = document.createElement("button");
+
+    tile.type = "button";
+
+    tile.className = "dashboard-tile";
+
+    tile.style.setProperty(
+      "--tile-colour",
+      filter.colour
+    );
+
+    const selected =
+      dashboardSelectedFilter === filter.id;
+
+    tile.classList.toggle(
+      "dashboard-tile-selected",
+      selected
+    );
+
+    tile.setAttribute(
+      "aria-pressed",
+      String(selected)
+    );
+
+    const icon = document.createElement("span");
+
+    icon.className = "dashboard-tile-icon";
+
+    icon.textContent = filter.icon;
+
+    const number = document.createElement("span");
+
+    number.className = "dashboard-tile-number";
+
+    number.textContent = count;
+
+    const label = document.createElement("span");
+
+    label.className = "dashboard-tile-label";
+
+    label.textContent = filter.label;
+
+    tile.appendChild(icon);
+
+    tile.appendChild(number);
+
+    tile.appendChild(label);
+
+    tile.addEventListener("click", function () {
+
+      dashboardSelectedFilter = filter.id;
+
+      renderAllTasksDashboard();
+
+    });
+
+    dashboardSummaryTiles.appendChild(tile);
+
+  });
+}
+/* RENDER INDIVIDUAL DASHBOARD TASK */
+
+function renderDashboardTask(entry) {
+
+  const task = entry.task;
+
+  const row = document.createElement("div");
+
+  row.className = "dashboard-task-row";
+
+  const header = document.createElement("div");
+
+  header.className = "dashboard-task-header";
+
+  const checkbox = document.createElement("input");
+
+  checkbox.type = "checkbox";
+
+  checkbox.checked = Boolean(task.completed);
+
+  checkbox.setAttribute(
+    "aria-label",
+    "Complete " + task.name
+  );
+
+  checkbox.addEventListener("change", function () {
+
+    task.completed = checkbox.checked;
+
+    saveTopicTasks();
+
+    renderAllTasksDashboard();
+
+  });
+
+  const name = document.createElement("span");
+
+  name.className = "dashboard-task-name";
+
+  name.textContent = task.name;
+
+  if (task.completed) {
+
+    name.classList.add(
+      "dashboard-task-completed"
+    );
+
+  }
+
+  header.appendChild(checkbox);
+
+  header.appendChild(name);
+
+  row.appendChild(header);
+
+  /* PRIORITY AND DUE DATE */
+
+  const metadata = document.createElement("div");
+
+  metadata.className = "dashboard-task-metadata";
+
+  const priority = document.createElement("span");
+
+  priority.textContent =
+    (task.priority || "Normal") + " priority";
+
+  if (task.priority === "High") {
+
+    priority.classList.add("dashboard-danger");
+
+  }
+
+  const date = document.createElement("span");
+
+  date.textContent = task.dueDate
+    ? "Due: " +
+      task.dueDate.split("-").reverse().join("/")
+    : "No due date";
+
+  if (isTaskOverdue(task)) {
+
+    date.classList.add("dashboard-danger");
+
+  }
+
+  metadata.appendChild(priority);
+
+  metadata.appendChild(date);
+
+  row.appendChild(metadata);
+
+  /* NESTED SUBTASK PROGRESS */
+
+  const progress = getSubtaskProgress(task);
+
+  if (progress.total > 0) {
+
+    const progressRow =
+      document.createElement("div");
+
+    progressRow.className =
+      "dashboard-subtask-progress";
+
+    const track = document.createElement("div");
+
+    track.className =
+      "dashboard-progress-track";
+
+    const bar = document.createElement("div");
+
+    bar.className = "dashboard-progress-bar";
+
+    bar.style.width = Math.round(
+      progress.completed /
+      progress.total * 100
+    ) + "%";
+
+    const progressText =
+      document.createElement("span");
+
+    progressText.textContent =
+      progress.completed + "/" +
+      progress.total + " subtasks";
+
+    track.appendChild(bar);
+
+    progressRow.appendChild(track);
+
+    progressRow.appendChild(progressText);
+
+    row.appendChild(progressRow);
+
+  }
+  /* INTERACTIVE TASK DETAILS */
+
+  row.appendChild(
+    renderDashboardTaskDetails(task)
+  );
+
+  /* DIRECT NAVIGATION */
+
+  const navigation = document.createElement("div");
+
+  navigation.className = "dashboard-navigation";
+
+  const openButton = document.createElement("button");
+
+  openButton.type = "button";
+
+  openButton.className = "dashboard-open-task-btn";
+
+  openButton.textContent = "Open Individual Task →";
+
+  openButton.addEventListener("click", function () {
+
+    expandedSubtaskIds.add(task.id);
+
+    openTaskPanel(entry.topic);
+
+    requestAnimationFrame(function () {
+
+      const target = Array.from(
+        taskItemsList.querySelectorAll(".task-item")
+      ).find(function (item) {
+
+        return item.dataset.taskId === String(task.id);
+
+      });
+
+      if (target) {
+
+        target.scrollIntoView({
+          behavior: "smooth",
+          block: "start"
+        });
+
+        target.classList.add("dashboard-task-highlight");
+
+        setTimeout(function () {
+
+          target.classList.remove(
+            "dashboard-task-highlight"
+          );
+
+        }, 2500);
+
+      }
+
+    });
+
+  });
+
+  const mindMapButton = document.createElement("button");
+
+  mindMapButton.type = "button";
+
+  mindMapButton.className = "dashboard-open-task-btn";
+
+  mindMapButton.textContent = "Open Mind Map →";
+
+  mindMapButton.addEventListener("click", function () {
+
+    hideTaskPages();
+
+    openTopic(entry.topic);
+
+  });
+
+  navigation.appendChild(openButton);
+
+  navigation.appendChild(mindMapButton);
+
+  row.appendChild(navigation);
+  row.appendChild(openButton);
+
+  return row;
+}
+/* MAIN DASHBOARD RENDER FUNCTION */
+
+function renderAllTasksDashboard() {
+
+  const entries = getAllDashboardTasks();
+
+  renderDashboardTiles(entries);
+
+  dashboardTaskResults.innerHTML = "";
+
+  const query = dashboardSearchInput.value
+    .trim()
+    .toLowerCase();
+
+  const filtered = entries.filter(function (entry) {
+
+    if (!matchesDashboardFilter(
+      entry.task,
+      dashboardSelectedFilter
+    )) {
+      return false;
+    }
+
+    if (!query) {
+      return true;
+    }
+
+    return entry.topic.toLowerCase().includes(query) ||
+      taskMatchesSearch(entry.task, query);
+
+  });
+
+  /* SORT BY DUE DATE */
+
+  filtered.sort(function (a, b) {
+
+    return (a.task.dueDate || "9999-12-31")
+      .localeCompare(
+        b.task.dueDate || "9999-12-31"
+      );
+
+  });
+
+  /* GROUP BY MIND MAP */
+
+  const groups = new Map();
+
+  filtered.forEach(function (entry) {
+
+    if (!groups.has(entry.topic)) {
+
+      groups.set(entry.topic, []);
+
+    }
+
+    groups.get(entry.topic).push(entry);
+
+  });
+
+  const selectedFilter = dashboardFilters.find(
+    function (filter) {
+
+      return filter.id === dashboardSelectedFilter;
+
+    }
+  );
+
+  dashboardOverviewTitle.textContent =
+    selectedFilter.label + " Overview";
+
+  dashboardResultsText.textContent =
+    filtered.length + " tasks across " +
+    groups.size + " topics";
+
+  /* EMPTY RESULTS */
+
+  if (filtered.length === 0) {
+
+    const empty = document.createElement("div");
+
+    empty.className = "dashboard-empty";
+
+    empty.textContent =
+      "No tasks match this overview.";
+
+    dashboardTaskResults.appendChild(empty);
+
+    return;
+  }
+
+  /* RENDER TOPIC GROUPS */
+
+  groups.forEach(function (items, topic) {
+
+    const group = document.createElement("div");
+
+    group.className = "dashboard-topic-group";
+
+    const heading = document.createElement("button");
+
+    heading.type = "button";
+
+    heading.className = "dashboard-topic-heading";
+
+    heading.textContent =
+      "📁 " + topic +
+      " (" + items.length + ") →";
+
+    heading.addEventListener("click", function () {
+
+      openTaskPanel(topic);
+
+    });
+
+    group.appendChild(heading);
+
+    items.forEach(function (entry) {
+
+      group.appendChild(
+        renderDashboardTask(entry)
+      );
+
+    });
+
+    dashboardTaskResults.appendChild(group);
+
+  });
+}
+
+/* SEARCH EVENT */
+
+dashboardSearchInput.addEventListener(
+  "input",
+  renderAllTasksDashboard
+);
+
+/* RESET DASHBOARD */
+
+dashboardResetBtn.addEventListener(
+  "click",
+  function () {
+
+    dashboardSearchInput.value = "";
+
+    dashboardSelectedFilter = "outstanding";
+
+    renderAllTasksDashboard();
+
+  }
+);
+/* ========================================
+   INTERACTIVE DASHBOARD DETAILS
+======================================== */
+
+const dashboardExpandedTaskIds = new Set();
+
+const dashboardExpandedNoteIds = new Set();
+
+/* CREATE REUSABLE DASHBOARD BUTTON */
+
+function createDashboardDetailButton(label, action) {
+
+  const button = document.createElement("button");
+
+  button.type = "button";
+
+  button.className = "dashboard-detail-btn";
+
+  button.textContent = label;
+
+  button.addEventListener("click", action);
+
+  return button;
+}
+
+/* WALK THROUGH ALL NESTED SUBTASKS */
+
+function walkDashboardSubtasks(task, callback) {
+
+  const children = Array.isArray(task.subtasks)
+    ? task.subtasks
+    : [];
+
+  children.forEach(function (child) {
+
+    callback(child);
+
+    walkDashboardSubtasks(child, callback);
+
+  });
+}
+
+/* RENDER NOTES */
+
+function renderDashboardNotes(task) {
+
+  const container = document.createElement("div");
+
+  container.className = "dashboard-notes-container";
+
+  if (!task.notes || !task.notes.trim()) {
+
+    return container;
+
+  }
+
+  const expanded =
+    dashboardExpandedNoteIds.has(task.id);
+
+  const button = createDashboardDetailButton(
+
+    expanded ? "▾ Hide Notes" : "▸ 📝 View Notes",
+
+    function () {
+
+      if (expanded) {
+
+        dashboardExpandedNoteIds.delete(task.id);
+
+      } else {
+
+        dashboardExpandedNoteIds.add(task.id);
+
+      }
+
+      renderAllTasksDashboard();
+
+    }
+
+  );
+
+  button.setAttribute(
+    "aria-expanded",
+    String(expanded)
+  );
+
+  container.appendChild(button);
+
+  if (expanded) {
+
+    const notes = document.createElement("div");
+
+    notes.className = "dashboard-notes-content";
+
+    notes.textContent = task.notes;
+
+    container.appendChild(notes);
+
+  }
+
+  return container;
+}
+/* RENDER NESTED DASHBOARD SUBTASKS */
+
+function renderDashboardSubtasks(task) {
+
+  const container = document.createElement("div");
+
+  container.className = "dashboard-subtasks";
+
+  const children = Array.isArray(task.subtasks)
+    ? task.subtasks
+    : [];
+
+  if (!children.length) {
+
+    return container;
+
+  }
+
+  const progress = getSubtaskProgress(task);
+
+  const expanded =
+    dashboardExpandedTaskIds.has(task.id);
+
+  const label =
+
+    (expanded ? "▾ Hide Subtasks" : "▸ View Subtasks") +
+
+    " (" + progress.completed +
+
+    "/" + progress.total + ")";
+
+  const toggle = createDashboardDetailButton(
+
+    label,
+
+    function () {
+
+      if (expanded) {
+
+        dashboardExpandedTaskIds.delete(task.id);
+
+      } else {
+
+        dashboardExpandedTaskIds.add(task.id);
+
+      }
+
+      renderAllTasksDashboard();
+
+    }
+
+  );
+
+  toggle.setAttribute(
+    "aria-expanded",
+    String(expanded)
+  );
+
+  container.appendChild(toggle);
+
+  if (!expanded) {
+
+    return container;
+
+  }
+
+  children.forEach(function (child) {
+
+    const branch = document.createElement("div");
+
+    branch.className = "dashboard-subtask-branch";
+
+    const header = document.createElement("div");
+
+    header.className = "dashboard-subtask-header";
+
+    const checkbox = document.createElement("input");
+
+    checkbox.type = "checkbox";
+
+    checkbox.checked = Boolean(child.completed);
+
+    checkbox.setAttribute(
+      "aria-label",
+      "Complete " + child.name
+    );
+
+    checkbox.addEventListener("change", function () {
+
+      child.completed = checkbox.checked;
+
+      saveTopicTasks();
+
+      renderAllTasksDashboard();
+
+    });
+
+    const name = document.createElement("span");
+
+    name.textContent = child.name;
+
+    if (child.completed) {
+
+      name.classList.add("dashboard-task-completed");
+
+    }
+
+    header.appendChild(checkbox);
+
+    header.appendChild(name);
+
+    branch.appendChild(header);
+
+    branch.appendChild(
+      renderDashboardNotes(child)
+    );
+
+    branch.appendChild(
+      renderDashboardSubtasks(child)
+    );
+
+    container.appendChild(branch);
+
+  });
+
+  return container;
+}
+/* RENDER COMPLETE DASHBOARD TASK DETAILS */
+
+function renderDashboardTaskDetails(task) {
+
+  const container = document.createElement("div");
+
+  container.className = "dashboard-task-details";
+
+  container.appendChild(
+    renderDashboardNotes(task)
+  );
+
+  const children = Array.isArray(task.subtasks)
+    ? task.subtasks
+    : [];
+
+  if (!children.length) {
+
+    return container;
+
+  }
+
+  const controls = document.createElement("div");
+
+  controls.className = "dashboard-detail-controls";
+
+  /* EXPAND ALL SUBTASKS */
+
+  controls.appendChild(
+
+    createDashboardDetailButton(
+
+      "▾ Expand All",
+
+      function () {
+
+        dashboardExpandedTaskIds.add(task.id);
+
+        walkDashboardSubtasks(task, function (child) {
+
+          if (
+            Array.isArray(child.subtasks) &&
+            child.subtasks.length
+          ) {
+
+            dashboardExpandedTaskIds.add(child.id);
+
+          }
+
+        });
+
+        renderAllTasksDashboard();
+
+      }
+
+    )
+
+  );
+
+  /* COLLAPSE ALL SUBTASKS */
+
+  controls.appendChild(
+
+    createDashboardDetailButton(
+
+      "▸ Collapse All",
+
+      function () {
+
+        dashboardExpandedTaskIds.delete(task.id);
+
+        walkDashboardSubtasks(task, function (child) {
+
+          dashboardExpandedTaskIds.delete(child.id);
+
+        });
+
+        renderAllTasksDashboard();
+
+      }
+
+    )
+
+  );
+
+  /* SHOW ALL NOTES */
+
+  controls.appendChild(
+
+    createDashboardDetailButton(
+
+      "📝 Show All Notes",
+
+      function () {
+
+        dashboardExpandedTaskIds.add(task.id);
+
+        if (task.notes && task.notes.trim()) {
+
+          dashboardExpandedNoteIds.add(task.id);
+
+        }
+
+        walkDashboardSubtasks(task, function (child) {
+
+          if (
+            Array.isArray(child.subtasks) &&
+            child.subtasks.length
+          ) {
+
+            dashboardExpandedTaskIds.add(child.id);
+
+          }
+
+          if (child.notes && child.notes.trim()) {
+
+            dashboardExpandedNoteIds.add(child.id);
+
+          }
+
+        });
+
+        renderAllTasksDashboard();
+
+      }
+
+    )
+
+  );
+
+  /* HIDE ALL NOTES */
+
+  controls.appendChild(
+
+    createDashboardDetailButton(
+
+      "Hide All Notes",
+
+      function () {
+
+        dashboardExpandedNoteIds.delete(task.id);
+
+        walkDashboardSubtasks(task, function (child) {
+
+          dashboardExpandedNoteIds.delete(child.id);
+
+        });
+
+        renderAllTasksDashboard();
+
+      }
+
+    )
+
+  );
+
+  if (dashboardExpandedTaskIds.has(task.id)) {
+
+    container.appendChild(controls);
+
+  }
+
+  container.appendChild(
+    renderDashboardSubtasks(task)
+  );
+
+  return container;
+}
+/* TASK CLOUD SYNCHRONISATION */
+
+function newTaskCloudState() {
+  return {
+    userId: null, revision: null, ready: false,
+    dirty: false, busy: false, version: 0,
+    timer: null, draft: null
+  };
+}
+
+let taskCloud = newTaskCloudState();
+let taskAuthChanging = false;
+
+const taskSyncStatus = document.createElement("div");
+taskSyncStatus.setAttribute("role", "status");
+loginStatus.after(taskSyncStatus);
+
+function setTaskSyncStatus(message) {
+  taskSyncStatus.textContent = "Tasks: " + message;
+}
+
+function taskDraftKey(state) {
+  return "topicTasksPending:" + state.userId;
+}
+
+function saveTaskDraft(state) {
+  state.draft = JSON.stringify({
+    revision: state.revision,
+    data: topicTasks
+  });
+  localStorage.setItem(taskDraftKey(state), state.draft);
+}
+
+function clearTaskDraft(state) {
+  const key = taskDraftKey(state);
+  if (localStorage.getItem(key) === state.draft) {
+    localStorage.removeItem(key);
+  }
+  state.draft = null;
+}
+
+function sameTaskData(a, b) {
+  function canonical(value) {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.keys(value).sort().map(
+        key => [key, canonical(value[key])]
+      ));
+    }
+    return value;
+  }
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+function resetTaskCloudSession() {
+  clearTimeout(taskCloud.timer);
+  taskCloud = newTaskCloudState();
+  topicTasks = Object.create(null);
+  currentTaskTopic = null;
+
+  if (taskLibraryPage.style.display === "block" ||
+      taskPanelPage.style.display === "block") {
+    hideTaskPages();
+    libraryToolbar.style.display = "flex";
+    topicList.style.display = "block";
+  }
+
+  taskItemsList.innerHTML = "";
+  dashboardTaskResults.innerHTML = "";
+  dashboardSummaryTiles.innerHTML = "";
+  taskPanelList.innerHTML = "";
+  taskPanelTitle.textContent = "";
+  taskCreateForm.reset();
+  setTaskSyncStatus("not loaded");
+}
+
+function refreshTaskCloudView() {
+  if (taskLibraryPage.style.display === "block") {
+    const scroll = window.scrollY;
+    showTaskLibrary();
+    window.scrollTo(0, scroll);
+  } else if (taskPanelPage.style.display === "block") {
+    if (topics.includes(currentTaskTopic)) {
+      renderTaskItems();
+    } else {
+      showTaskLibrary();
+    }
+  }
+}
+
+function markTaskCloudDirty() {
+  if (!taskCloud.ready || !taskCloud.userId) return;
+
+  taskCloud.dirty = true;
+  taskCloud.version += 1;
+
+  try {
+    saveTaskDraft(taskCloud);
+    setTaskSyncStatus("saving...");
+  } catch (error) {
+    console.error("Task draft backup failed:", error);
+    alert("Could not back up the task change locally. Keep this page open until cloud saving succeeds.");
+  }
+
+  scheduleTaskCloudSync();
+}
+
+function scheduleTaskCloudSync() {
+  clearTimeout(taskCloud.timer);
+  taskCloud.timer = setTimeout(syncTasksWithCloud, 500);
+}
+
+async function syncTasksWithCloud() {
+  const state = taskCloud;
+  if (state.busy || taskAuthChanging) return;
+  state.busy = true;
+  const startVersion = state.version;
+  let refreshNeeded = !state.ready;
+
+  try {
+    const { data: { user }, error: authError } =
+      await supabaseClient.auth.getUser();
+
+    if (state !== taskCloud) return;
+    if (authError || !user) {
+      if (!state.userId) setTaskSyncStatus("sign in to load");
+      else setTaskSyncStatus("connection unavailable");
+      return;
+    }
+
+    if (state.userId && state.userId !== user.id) {
+      resetTaskCloudSession();
+      scheduleTaskCloudSync();
+      return;
+    }
+
+    if (!state.userId) {
+      const draft = localStorage.getItem("topicTasksPending:" + user.id);
+      if (draft) {
+        const saved = JSON.parse(draft);
+        if (!Number.isSafeInteger(saved.revision) ||
+            !saved.data || typeof saved.data !== "object" ||
+            Array.isArray(saved.data)) {
+          throw new Error("Local task draft is invalid");
+        }
+        topicTasks = Object.assign(Object.create(null), saved.data);
+        state.revision = saved.revision;
+        refreshNeeded = true;
+        state.dirty = true;
+        state.draft = draft;
+      }
+      state.userId = user.id;
+    }
+
+    const result = await supabaseClient
+      .from("user_task_data")
+      .select("data, revision")
+      .eq("user_id", user.id)
+      .maybeSingle();
+
+    if (state !== taskCloud) return;
+    if (result.error) throw result.error;
+    let row = result.data;
+
+    if (!row) {
+      if (state.dirty) {
+        state.ready = true;
+        setTaskSyncStatus("cloud record missing; local changes kept");
+        refreshTaskCloudView();
+        return;
+      }
+
+      const created = await supabaseClient
+        .from("user_task_data")
+        .insert({ user_id: user.id, data: {}, revision: 1 })
+        .select("data, revision")
+        .single();
+
+      if (state !== taskCloud) return;
+      if (created.error) throw created.error;
+      row = created.data;
+    }
+
+    if (state.dirty && Number(row.revision) !== state.revision) {
+      if (!sameTaskData(row.data, topicTasks)) {
+        state.ready = true;
+        setTaskSyncStatus("conflict — local changes kept; cloud unchanged");
+        refreshTaskCloudView();
+        return;
+      }
+
+      state.revision = Number(row.revision);
+      state.dirty = false;
+      clearTaskDraft(state);
+    }
+
+    if (state.dirty) {
+      const version = state.version;
+      const nextRevision = state.revision + 1;
+      const snapshot = JSON.parse(JSON.stringify(topicTasks));
+
+      const saved = await supabaseClient
+        .from("user_task_data")
+        .update({
+          data: snapshot,
+          revision: nextRevision,
+          updated_at: new Date().toISOString()
+        })
+        .eq("user_id", user.id)
+        .eq("revision", state.revision)
+        .select("revision")
+        .maybeSingle();
+
+      if (state !== taskCloud) return;
+      if (saved.error) throw saved.error;
+      if (!saved.data) {
+        setTaskSyncStatus("conflict — local changes kept; cloud unchanged");
+        return;
+      }
+
+      state.revision = Number(saved.data.revision);
+      state.dirty = state.version !== version;
+
+      if (state.dirty) saveTaskDraft(state);
+      else clearTaskDraft(state);
+    } else {
+      if (!state.ready || state.revision !== Number(row.revision)) {
+        topicTasks = Object.assign(Object.create(null), row.data || {});
+        state.revision = Number(row.revision);
+        refreshNeeded = true;
+      }
+    }
+
+    state.ready = true;
+
+    setTaskSyncStatus(state.dirty ? "changes waiting" : "synced ✓");
+    if (refreshNeeded) refreshTaskCloudView();
+
+  } catch (error) {
+    console.error("Task sync failed:", error);
+    if (state === taskCloud) {
+      setTaskSyncStatus("sync failed — local changes kept");
+    }
+  } finally {
+    state.busy = false;
+    if (state === taskCloud && state.dirty &&
+        state.version !== startVersion) {
+      scheduleTaskCloudSync();
+    }
+  }
+}
+
+supabaseClient.auth.onAuthStateChange(function (event, session) {
+  if (event === "SIGNED_OUT" ||
+      (taskCloud.userId && session && session.user.id !== taskCloud.userId)) {
+    resetTaskCloudSession();
+  }
+});
+
+window.addEventListener("online", syncTasksWithCloud);
+
+document.addEventListener("visibilitychange", function () {
+  if (document.visibilityState === "hidden" && taskCloud.dirty) {
+    syncTasksWithCloud();
+  }
+});
+
+setTaskSyncStatus("sign in to load");
+updateLoginStatus();

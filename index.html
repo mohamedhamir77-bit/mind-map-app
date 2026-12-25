@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>My Learning Library</title>
-    <link rel="stylesheet" href="style.css?v=93" />
+    <link rel="stylesheet" href="style.css?v=105" />
   </head>
 
   <body>
@@ -21,6 +21,7 @@
       <button type="button" id="createTopicBtn">+ Create Topic</button>
       <button type="button" id="createFolderBtn">+ Create Folder</button>
       <button type="button" id="createCategoryBtn">+ Create Category</button>
+      <button type="button" id="openTaskLibraryBtn">✓ Task Panels</button>
     </div>
     <div id="categoryCreator" style="display: none">
       <div class="category-creator-box">
@@ -114,9 +115,142 @@
     <h2>My Topics</h2>
 
     <ul id="topicList"></ul>
+    <div id="taskLibraryPage" style="display: none">
+  <button type="button" id="taskLibraryBackBtn">← Back to Library</button>
 
+  <h2>Task Panels</h2>
+<section id="allTasksDashboard">
+
+  <h2>All Tasks Dashboard</h2>
+
+  <div id="dashboardSummaryTiles"></div>
+
+  <div class="dashboard-search-row">
+
+    <input
+      type="search"
+      id="dashboardSearchInput"
+      placeholder="Search across all mind maps..."
+      aria-label="Search all tasks"
+    />
+
+    <button type="button" id="dashboardResetBtn">
+      Reset
+    </button>
+
+  </div>
+
+  <h3 id="dashboardOverviewTitle">
+    Outstanding Tasks
+  </h3>
+
+  <div id="dashboardResultsText"></div>
+
+  <div id="dashboardTaskResults"></div>
+
+</section>
+
+<h3>Individual Task Panels</h3>
+  <div id="taskPanelList"></div>
+</div>
+
+<div id="taskPanelPage" style="display: none">
+  <div class="task-navigation">
+    <button type="button" id="taskPanelBackBtn">← Task Panels</button>
+    <button type="button" id="taskOpenMindMapBtn">Open Mind Map →</button>
+  </div>
+
+  <h2 id="taskPanelTitle"></h2>
+
+  <div id="taskPanelContent">
+
+  <div id="taskProgressText">
+    0 of 0 tasks completed
+  </div>
+
+  <div class="task-progress-track">
+    <div id="taskProgressBar"></div>
+  </div>
+
+  <button type="button" id="toggleTaskFormBtn"
+  aria-expanded="false"
+  aria-controls="taskCreateForm">
+  + Add New Task
+</button>
+
+<form id="taskCreateForm" hidden>
+    <input
+      type="text"
+      id="taskNameInput"
+      placeholder="Enter a new task..."
+      required
+    />
+
+    <select id="taskPriorityInput">
+      <option value="Low">Low priority</option>
+      <option value="Normal" selected>Normal priority</option>
+      <option value="High">High priority</option>
+    </select>
+
+    <label for="taskDueDateInput">Due date (optional)</label>
+
+    <input
+      type="date"
+      id="taskDueDateInput"
+    />
+
+    <textarea
+      id="taskNotesInput"
+      placeholder="Additional notes (optional)"
+    ></textarea>
+
+    <button type="submit">+ Add Task</button>
+
+  </form>
+<div id="taskViewControls">
+
+  <input
+    type="search"
+    id="taskSearchInput"
+    placeholder="Search tasks, subtasks and notes..."
+    aria-label="Search tasks"
+  />
+
+  <div class="task-filter-row">
+
+    <select id="taskFilterInput" aria-label="Filter tasks">
+      <option value="all">All Tasks</option>
+      <option value="outstanding">Outstanding</option>
+      <option value="completed">Completed</option>
+      <option value="high">High Priority</option>
+      <option value="overdue">Overdue</option>
+    </select>
+
+    <select id="taskSortInput" aria-label="Sort tasks">
+      <option value="manual">Manual Order</option>
+      <option value="due">Due Date</option>
+      <option value="priority">Priority</option>
+      <option value="newest">Newest First</option>
+      <option value="oldest">Oldest First</option>
+      <option value="name">Alphabetical</option>
+    </select>
+
+    <button type="button" id="clearTaskFiltersBtn">
+      Reset
+    </button>
+
+  </div>
+
+  <div id="taskResultsText"></div>
+
+</div>
+  <div id="taskItemsList"></div>
+
+</div>
+</div>
     <div id="topicPage" style="display: none">
       <button type="button" id="backBtn">← Back</button>
+      <button type="button" id="openCurrentTaskPanelBtn">✓ Task Panel</button>
 
       <h2
         id="topicTitle"
@@ -286,6 +420,6 @@
       <!-- canvasWorkspace -->
     </div>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="script.js?v=168"></script>
+    <script src="script.js?v=182"></script>
   </body>
 </html>
