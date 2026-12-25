@@ -10552,6 +10552,9 @@ const taskPanelList =
 const taskPanelTitle =
   document.getElementById("taskPanelTitle");
 
+const GENERAL_INBOX = "__general_task_inbox_v1__";
+function taskPanelTopics() { return [GENERAL_INBOX, ...topics.filter(t => t !== GENERAL_INBOX)]; }
+function taskPanelLabel(topic) { return topic === GENERAL_INBOX ? "General Task Inbox" : topic; }
 let currentTaskTopic = null;
 
 function hideTaskPages() {
@@ -10575,13 +10578,13 @@ function showTaskLibrary() {
 
   taskPanelList.innerHTML = "";
   renderAllTasksDashboard();
-  topics.forEach(function (topic) {
+  taskPanelTopics().forEach(function (topic) {
     const card = document.createElement("button");
 
     card.type = "button";
     card.className = "task-topic-card";
 
-    card.textContent = "✓ " + topic;
+    card.textContent = (topic === GENERAL_INBOX ? "📥 " : "✓ ") + taskPanelLabel(topic);
 
     card.addEventListener("click", function () {
       openTaskPanel(topic);
@@ -10590,10 +10593,7 @@ function showTaskLibrary() {
     taskPanelList.appendChild(card);
   });
 
-  if (topics.length === 0) {
-    taskPanelList.textContent =
-      "Create a mind map to get started.";
-  }
+
 
   window.scrollTo(0, 0);
 }
@@ -10605,7 +10605,7 @@ function openTaskPanel(topic) {
     return;
   }
 
-  if (!topics.includes(topic)) {
+  if (!taskPanelTopics().includes(topic)) {
     return;
   }
 
@@ -10618,7 +10618,8 @@ function openTaskPanel(topic) {
   taskLibraryPage.style.display = "none";
   taskPanelPage.style.display = "block";
 
-  taskPanelTitle.textContent = topic;
+  taskPanelTitle.textContent = taskPanelLabel(topic);
+  document.getElementById("taskOpenMindMapBtn").style.display = topic === GENERAL_INBOX ? "none" : "";
   setTaskFormExpanded(false);
   resetTaskView();
   renderTaskItems();
@@ -10883,6 +10884,26 @@ function renderTaskItems() {
       renderTaskItems();
     });
 
+    const moveSelect = document.createElement("select");
+    moveSelect.setAttribute("aria-label", "Move task to another panel");
+    moveSelect.appendChild(new Option("Move to…", ""));
+    taskPanelTopics().filter(t => t !== currentTaskTopic).forEach(t => {
+      moveSelect.appendChild(new Option(taskPanelLabel(t), t));
+    });
+    moveSelect.addEventListener("change", function () {
+      const destination = moveSelect.value;
+      if (!destination || !taskPanelTopics().includes(destination) || destination === currentTaskTopic) return;
+      if (!confirm("Move this task to " + taskPanelLabel(destination) + "?")) { moveSelect.value = ""; return; }
+      const source = getCurrentTopicTasks();
+      const index = source.findIndex(item => item.id === task.id);
+      if (index < 0) return;
+      if (!Array.isArray(topicTasks[destination])) topicTasks[destination] = [];
+      if (topicTasks[destination].some(item => item.id === task.id)) { alert("Task already exists in destination."); moveSelect.value = ""; return; }
+      topicTasks[destination].push(source.splice(index, 1)[0]);
+      saveTopicTasks();
+      renderTaskItems();
+    });
+    actions.appendChild(moveSelect);
     actions.appendChild(editBtn);
     actions.appendChild(deleteBtn);
 
@@ -11962,7 +11983,7 @@ function getAllDashboardTasks() {
 
   const result = [];
 
-  topics.forEach(function (topic) {
+  taskPanelTopics().forEach(function (topic) {
 
     const tasks = Array.isArray(topicTasks[topic])
       ? topicTasks[topic]
@@ -12393,7 +12414,7 @@ function renderDashboardTask(entry) {
 
   navigation.appendChild(openButton);
 
-  navigation.appendChild(mindMapButton);
+  if (entry.topic !== GENERAL_INBOX) navigation.appendChild(mindMapButton);
 
   row.appendChild(navigation);
   row.appendChild(openButton);
@@ -12427,7 +12448,7 @@ function renderAllTasksDashboard() {
       return true;
     }
 
-    return entry.topic.toLowerCase().includes(query) ||
+    return taskPanelLabel(entry.topic).toLowerCase().includes(query) ||
       taskMatchesSearch(entry.task, query);
 
   });
@@ -12505,7 +12526,7 @@ function renderAllTasksDashboard() {
     heading.className = "dashboard-topic-heading";
 
     heading.textContent =
-      "📁 " + topic +
+      (topic === GENERAL_INBOX ? "📥 " : "📁 ") + taskPanelLabel(topic) +
       " (" + items.length + ") →";
 
     heading.addEventListener("click", function () {
@@ -13029,7 +13050,7 @@ function refreshTaskCloudView() {
     showTaskLibrary();
     window.scrollTo(0, scroll);
   } else if (taskPanelPage.style.display === "block") {
-    if (topics.includes(currentTaskTopic)) {
+    if (taskPanelTopics().includes(currentTaskTopic)) {
       renderTaskItems();
     } else {
       showTaskLibrary();
