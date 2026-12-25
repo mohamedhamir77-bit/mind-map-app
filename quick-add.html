@@ -1,15 +1,259 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Add Task</title><meta name="apple-mobile-web-app-title" content="Add Task"><style>
-*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#172033;font:16px system-ui,sans-serif}main{max-width:480px;margin:auto;padding:24px 18px}h1{font-size:30px;margin:8px 0}p{line-height:1.5}form{background:white;border:1px solid #dbe2ea;border-radius:18px;padding:20px;margin:20px 0}label{display:block;font-weight:600;margin:16px 0 6px}input,textarea,select,button{font:inherit;width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:10px;min-height:46px;background:white;color:inherit}textarea{resize:vertical}button{background:#2563eb;color:white;font-weight:600;border:0;margin-top:18px}button:disabled{opacity:.5}#logout{background:transparent;color:#475569;width:auto;margin:0;padding:8px}#status{white-space:pre-wrap;overflow-wrap:anywhere}header{display:flex;justify-content:space-between;align-items:center} [hidden]{display:none!important}a{color:#2563eb}
-</style></head><body><main><header><small>MY LEARNING LIBRARY</small><button id="logout" hidden>Sign out</button></header><h1>Quick Add Task</h1><p>Capture a task and find it on your iPad or computer.</p><form id="login" hidden><label for="email">Email</label><input id="email" type="email" autocomplete="username" required><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required><button>Sign in</button></form><form id="capture" hidden><label for="name">What do you need to do?</label><textarea id="name" rows="3" required maxlength="2000" placeholder="Type or dictate a task"></textarea><label for="topic">Mind map</label><select id="topic" required></select><label for="priority">Priority</label><select id="priority"><option>Low</option><option selected>Normal</option><option>High</option></select><label for="due">Due date (optional)</label><input id="due" type="date"><label for="notes">Notes (optional)</label><textarea id="notes" rows="4" placeholder="Type or dictate additional information"></textarea><button id="save">+ Add Task</button></form><p id="status" role="status" aria-live="polite">Connecting…</p><a href="index.html">Open full library</a></main><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script>
-const db=window.supabase.createClient('https://ozjpfrserwtmceezvalo.supabase.co','sb_publishable_RiJZXka04VC85cVq_hC_GA__fYN3q-Q');
-const $=id=>document.getElementById(id);let owner=null,busy=false,pending=null;
-function status(s){$('status').textContent=s}
-async function user(){const r=await db.auth.getUser();if(r.error||!r.data.user)throw Error('Sign in or check your internet connection.');return r.data.user}
-async function topicsFor(id){const r=await db.from('user_mind_map_data').select('data').eq('user_id',id).maybeSingle();if(r.error)throw r.error;return (r.data?.data?.topics||[]).filter(t=>typeof t==='string'&&t.trim())}
-async function load(){try{const u=await user();owner=u.id;$('login').hidden=true;$('logout').hidden=false;const topics=await topicsFor(owner);$('topic').replaceChildren(...topics.map(t=>new Option(t,t)));$('capture').hidden=false;$('save').disabled=!topics.length;status(topics.length?'Ready. Internet connection required to save.':'Create a mind map in the full library first.')}catch(e){$('login').hidden=false;$('capture').hidden=true;status(e.message||'Connection failed.')}}
-$('login').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;try{const r=await db.auth.signInWithPassword({email:$('email').value,password:$('password').value});if(r.error)throw r.error;$('password').value='';await load()}catch(e){status(e.message)}finally{busy=false}};
-$('logout').onclick=async()=>{if(busy)return;if(pending&&!confirm('An unconfirmed task is still in this form. Sign out and discard it?'))return;const r=await db.auth.signOut();if(r.error){status(r.error.message);return}location.reload()};
-$('capture').onsubmit=async e=>{e.preventDefault();if(busy)return;const name=$('name').value.trim();if(!name)return;const topic=$('topic').value;const task={name,priority:$('priority').value,dueDate:$('due').value,notes:$('notes').value.trim(),completed:false};const signature=JSON.stringify([topic,task]);if(pending&&pending.signature!==signature){status('Restore the previous task details and retry before entering another task. Its earlier save has not been confirmed.');return}if(!pending)pending={signature,id:crypto.randomUUID()};task.id=pending.id;busy=true;$('save').disabled=true;status('Saving…');try{const u=await user();if(u.id!==owner)throw Error('Account changed. Reload this page.');if(!(await topicsFor(owner)).includes(topic))throw Error('This mind map no longer exists.');let saved=false;for(let i=0;i<5;i++){const r=await db.from('user_task_data').select('data,revision').eq('user_id',owner).maybeSingle();if(r.error)throw r.error;if(!r.data)throw Error('Open the full library and initialise cloud tasks first.');const data=Object.assign(Object.create(null),r.data.data||{});if(Object.values(data).some(list=>Array.isArray(list)&&list.some(t=>t.id===task.id))){saved=true;break}if(!Array.isArray(data[topic]))data[topic]=[];data[topic].push(task);const revision=Number(r.data.revision);if(!Number.isSafeInteger(revision))throw Error('Invalid cloud revision.');const w=await db.from('user_task_data').update({data,revision:revision+1,updated_at:new Date().toISOString()}).eq('user_id',owner).eq('revision',revision).select('revision').maybeSingle();if(w.error)throw w.error;if(w.data){saved=true;break}}if(!saved)throw Error('Cloud tasks are busy. Retry.');pending=null;$('name').value='';$('notes').value='';$('due').value='';$('priority').value='Normal';status('Saved to cloud ✓ — '+topic)}catch(e){status('Save not confirmed. Keep this page open and retry with the same details. '+(e.message||''))}finally{busy=false;$('save').disabled=false}};
-load();
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#172033;font:16px system-ui,sans-serif}main{max-width:480px;margin:auto;padding:24px 18px}h1{font-size:30px;margin:8px 0}p{line-height:1.5}form{background:white;border:1px solid #dbe2ea;border-radius:18px;padding:20px;margin:20px 0}label{display:block;font-weight:600;margin:16px 0 6px}input,textarea,select,button{font:inherit;width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:10px;min-height:46px;background:white;color:inherit}textarea{resize:vertical}button{background:#2563eb;color:white;font-weight:600;border:0;margin-top:18px}button:disabled{opacity:.5}#logout{background:transparent;color:#475569;width:auto;margin:0;padding:8px}#status{white-space:pre-wrap;overflow-wrap:anywhere}header{display:flex;justify-content:space-between;align-items:center} [hidden]{display:none!important}a{color:#2563eb}#queue-info{font-size:14px;color:#475569}#offline-info{font-size:13px;color:#475569}#retry{margin:0 0 14px;background:#e7eefb;color:#174ea6}#account{font-size:13px;color:#475569;overflow-wrap:anywhere}
+</style></head><body><main><header><small>MY LEARNING LIBRARY</small><button id="logout" hidden>Sign out</button></header><h1>Quick Add Task</h1><p>Capture a task and find it on your iPad or computer.</p><form id="login" hidden><label for="email">Email</label><input id="email" type="email" autocomplete="username" required><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required><button>Sign in</button></form><p id="account" hidden></p><form id="capture" hidden><label for="name">What do you need to do?</label><textarea id="name" rows="3" required maxlength="2000" placeholder="Type or dictate a task"></textarea><label for="topic">Task destination</label><select id="topic" required></select><label for="priority">Priority</label><select id="priority"><option>Low</option><option selected>Normal</option><option>High</option></select><label for="due">Due date (optional)</label><input id="due" type="date"><label for="notes">Notes (optional)</label><textarea id="notes" rows="4" placeholder="Type or dictate additional information"></textarea><button id="save">+ Add Task</button></form><p id="status" role="status" aria-live="polite">Connecting…</p><p id="queue-info" hidden></p><button id="retry" hidden>Retry sync</button><p id="offline-info" hidden></p><a href="index.html">Open full library</a></main><script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script>
+const db = window.supabase?.createClient('https://ozjpfrserwtmceezvalo.supabase.co','sb_publishable_RiJZXka04VC85cVq_hC_GA__fYN3q-Q');
+const $ = id => document.getElementById(id);
+const INBOX = "__general_task_inbox_v1__";
+const ACCOUNT = "quickAddAccount:v1";
+const PREFIX = "quickAddPending:v1:";
+let owner = null, account = null, busy = false, syncing = false, checking = false;
+let storageOK = true, offlineReady = false;
+
+function status(message) { $('status').textContent = message; }
+function readAccount() {
+  try {
+    const a = JSON.parse(localStorage.getItem(ACCOUNT) || 'null');
+    return a && typeof a.id === 'string' && Array.isArray(a.topics) ? a : null;
+  } catch { return null; }
+}
+function saveAccount(a) {
+  account = a;
+  try { localStorage.setItem(ACCOUNT, JSON.stringify(a)); }
+  catch { $('offline-info').textContent = 'Could not remember this account for an offline restart.'; }
+}
+function queueKey(id, taskId) { return PREFIX + id + ':' + taskId; }
+function queued(id) {
+  const out = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key || !key.startsWith(PREFIX + id + ':')) continue;
+    const record = JSON.parse(localStorage.getItem(key));
+    if (!record || record.owner !== id || !record.task?.id || key !== queueKey(id, record.task.id)) {
+      throw Error('A saved task could not be read. Do not clear browser storage.');
+    }
+    out.push({ key, record });
+  }
+  return out.sort((a,b) => a.record.createdAt.localeCompare(b.record.createdAt));
+}
+function updateQueue() {
+  if (!owner) { $('queue-info').hidden = $('retry').hidden = true; return; }
+  try {
+    const n = queued(owner).length;
+    $('queue-info').hidden = false;
+    $('queue-info').textContent = n ? n + (n === 1 ? ' task awaiting sync' : ' tasks awaiting sync') + ' · saved on this device' : 'No tasks awaiting sync.';
+    $('retry').hidden = !n;
+    $('retry').disabled = syncing || !navigator.onLine || !db || busy;
+  } catch (e) { status(e.message); $('retry').hidden = true; }
+}
+function options(topics) {
+  const selected = $('topic').value;
+  $('topic').replaceChildren(new Option('General Task Inbox', INBOX),
+    ...[...new Set(topics)].filter(t => typeof t === 'string' && t.trim() && t !== INBOX).map(t => new Option(t,t)));
+  if ([...$('topic').options].some(o => o.value === selected)) $('topic').value = selected;
+}
+function showCapture(a) {
+  if (owner && owner !== a.id) clearForm();
+  owner = a.id; account = a;
+  $('login').hidden = true; $('logout').hidden = false;
+  $('account').hidden = false; $('account').textContent = 'Capturing for ' + (a.email || 'your account');
+  $('capture').hidden = false; $('save').disabled = !storageOK;
+  options(a.topics);
+  updateQueue();
+}
+function showLogin(message) {
+  owner = null; account = null;
+  $('login').hidden = false; $('logout').hidden = true; $('capture').hidden = true; $('account').hidden = true;
+  updateQueue(); status(message);
+}
+function clearForm() {
+  $('name').value = ''; $('notes').value = ''; $('due').value = '';
+  $('priority').value = 'Normal'; $('topic').value = INBOX;
+}
+async function verifiedUser() {
+  if (!db) throw Error('App connection unavailable. Reopen when online.');
+  const r = await db.auth.getUser();
+  if (r.error) throw r.error;
+  if (!r.data.user) throw Error('Sign in again to sync.');
+  return r.data.user;
+}
+function authInvalid(e) {
+  return e?.name === 'AuthSessionMissingError' || e?.status === 401 || e?.status === 403 ||
+    e?.code === 'session_not_found' || e?.code === 'refresh_token_not_found';
+}
+async function topicsFor(id) {
+  const r = await db.from('user_mind_map_data').select('data').eq('user_id', id).maybeSingle();
+  if (r.error) throw r.error;
+  return (r.data?.data?.topics || []).filter(t => typeof t === 'string' && t.trim());
+}
+function hasTask(list, id) {
+  return Array.isArray(list) && list.some(t => t && (t.id === id || hasTask(t.subtasks, id)));
+}
+async function syncOne(record, topics) {
+  // Stable IDs make replay safe after an interrupted or unconfirmed request.
+  const {owner: id, task} = record;
+  const topic = record.topic === INBOX || topics.includes(record.topic) ? record.topic : INBOX;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (!navigator.onLine || owner !== id) throw Error('Sync interrupted.');
+    const r = await db.from('user_task_data').select('data,revision').eq('user_id',id).maybeSingle();
+    if (r.error) throw r.error;
+    if (!r.data) throw Error('Open the full library and initialise cloud tasks first.');
+    const data = Object.assign(Object.create(null), r.data.data || {});
+    const existing = Object.keys(data).find(key => hasTask(data[key],task.id));
+    if (existing !== undefined) return existing;
+    if (!Array.isArray(data[topic])) data[topic] = [];
+    data[topic].push(task);
+    const revision = Number(r.data.revision);
+    if (!Number.isSafeInteger(revision)) throw Error('Invalid cloud revision.');
+    if (owner !== id || !navigator.onLine) throw Error('Sync interrupted.');
+    const w = await db.from('user_task_data').update({data,revision:revision+1,updated_at:new Date().toISOString()})
+      .eq('user_id',id).eq('revision',revision).select('revision').maybeSingle();
+    if (w.error) throw w.error;
+    if (w.data) return topic;
+  }
+  throw Error('Cloud tasks are busy. Retry shortly.');
+}
+async function refreshAndSync() {
+  if (syncing || checking || busy || !db || !navigator.onLine) return;
+  checking = true;
+  let verified = false;
+  try {
+    const u = await verifiedUser();
+    verified = true;
+    const previous = readAccount();
+    const a = {id:u.id, email:u.email || '', topics:previous?.id === u.id ? previous.topics : []};
+    showCapture(a); saveAccount(a);
+    // Keep cached destinations if this fetch fails; do not route tasks using stale data.
+    const topics = await topicsFor(u.id);
+    if (owner !== u.id) return;
+    a.topics = topics; saveAccount(a); options(topics);
+    syncing = true; updateQueue();
+    let n = 0, moved = 0;
+    for (;;) {
+      const item = queued(u.id)[0];
+      if (!item) break;
+      status('Synchronising saved tasks…');
+      const destination = await syncOne(item.record, topics);
+      // Remove only after a confirmed database write or ID match.
+      localStorage.removeItem(item.key);
+      n++;
+      if (destination === INBOX && item.record.topic !== INBOX) moved++;
+      updateQueue();
+    }
+    if (n) status('Saved to cloud ✓ — ' + n + (n === 1 ? ' task' : ' tasks') + (moved ? '\n' + moved + ' moved to General Task Inbox because the original destination was unavailable.' : ''));
+    else if (!$('status').textContent.startsWith('Saved to cloud')) status('Ready. Tasks are saved on this device first.');
+  } catch (e) {
+    if (!verified && authInvalid(e)) {
+      // A confirmed invalid session is different from a network outage.
+      try { localStorage.removeItem(ACCOUNT); } catch {}
+      showLogin('Sign in again. Any queued tasks are kept for their original account.');
+    } else if (owner) {
+      status('Saved tasks will stay on this device until sync succeeds.\n' + (e.message || 'Connection unavailable.'));
+    } else {
+      showLogin('Connect to the internet and sign in to set up offline capture.');
+    }
+  } finally {
+    syncing = checking = false;
+    updateQueue();
+  }
+}
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  if (busy || checking) return;
+  if (!db || !navigator.onLine) { status('Connect to the internet to sign in.'); return; }
+  busy = true;
+  try {
+    const r = await db.auth.signInWithPassword({email:$('email').value,password:$('password').value});
+    if (r.error) throw r.error;
+    $('password').value = '';
+  } catch (e) { status(e.message || 'Sign-in failed.'); return; }
+  finally { busy = false; }
+  await refreshAndSync();
+};
+$('logout').onclick = async () => {
+  if (busy || syncing || checking) { status('Wait for the current sync to finish before signing out.'); return; }
+  if (!db || !navigator.onLine) { status('Connect to the internet to sign out.'); return; }
+  if (queued(owner).length && !confirm('Unsynced tasks are saved on this device. They will sync when you sign into this same account again. Sign out?')) return;
+  busy = true;
+  try {
+    const r = await db.auth.signOut({scope:'local'});
+    if (r.error) throw r.error;
+    localStorage.removeItem(ACCOUNT);
+    clearForm(); showLogin('Signed out. Connect and sign in to capture tasks.');
+  } catch(e) { status(e.message || 'Sign-out failed.'); }
+  finally { busy = false; }
+};
+$('capture').onsubmit = e => {
+  e.preventDefault();
+  if (!owner || busy || !storageOK) return;
+  const name = $('name').value.trim();
+  if (!name) return;
+  const task = {id:crypto.randomUUID(), name, priority:$('priority').value, dueDate:$('due').value,
+    notes:$('notes').value.trim(), completed:false, subtasks:[]};
+  const record = {owner, topic:$('topic').value || INBOX, task, createdAt:new Date().toISOString()};
+  try {
+    localStorage.setItem(queueKey(owner, task.id), JSON.stringify(record));
+  } catch {
+    status('Could not save to device storage. Your form has been kept; do not close this page.');
+    return;
+  }
+  clearForm(); updateQueue();
+  status(navigator.onLine ? 'Saved on this device. Waiting for cloud sync…' : 'Saved offline ✓ — will sync when you reconnect.');
+  void refreshAndSync();
+};
+$('retry').onclick = () => void refreshAndSync();
+window.addEventListener('online', () => { void installOffline(); void refreshAndSync(); });
+window.addEventListener('offline', () => { if (owner) status('Offline — you can still add tasks.'); updateQueue(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshAndSync(); });
+window.addEventListener('storage', e => {
+  if (e.key === ACCOUNT) {
+    const a = readAccount();
+    if (!a && owner) { clearForm(); showLogin('Signed out in another tab.'); }
+    else if (a && owner && a.id !== owner) { clearForm(); showLogin('Account changed. Sign in again.'); }
+  }
+  if (e.key?.startsWith(PREFIX)) updateQueue();
+});
+if (db) db.auth.onAuthStateChange((event) => {
+  if (event === 'SIGNED_OUT') {
+    try { localStorage.removeItem(ACCOUNT); } catch {}
+    clearForm(); showLogin('Signed out. Your unsynced tasks are retained on this device.');
+  }
+  // Don't await Supabase calls inside its auth callback.
+  if (event === 'SIGNED_IN' && !busy && !checking) setTimeout(refreshAndSync,0);
+});
+setInterval(() => { if (!document.hidden && navigator.onLine && owner) {
+  try { if (queued(owner).length) void refreshAndSync(); } catch (e) { status(e.message); }
+}}, 15000);
+async function installOffline() {
+  if (!('serviceWorker' in navigator)) {
+    $('offline-info').hidden = false; $('offline-info').textContent = 'Offline reopening is not supported in this browser.';
+    return;
+  }
+  if (offlineReady) return;
+  $('offline-info').hidden = false;
+  $('offline-info').textContent = 'Preparing offline reopening…';
+  try {
+    await navigator.serviceWorker.register('./quick-add-sw.js', {scope:'./quick-add.html'});
+    const registration = await Promise.race([navigator.serviceWorker.ready, new Promise((_,reject) => setTimeout(() => reject(Error('Offline setup not ready')), 15000))]);
+    if (registration.active && registration.scope.endsWith('/quick-add.html')) {
+      offlineReady = true;
+      $('offline-info').textContent = 'Offline reopening ready on this device.';
+    }
+  } catch {
+    $('offline-info').textContent = 'Offline reopening is not ready yet. Open this page again when online.';
+  }
+}
+try {
+  localStorage.setItem('quickAddStorageTest','1'); localStorage.removeItem('quickAddStorageTest');
+} catch { storageOK = false; }
+const cached = readAccount();
+if (cached) {
+  showCapture(cached);
+  status(navigator.onLine ? 'Checking cloud connection…' : 'Offline — you can still add tasks.');
+} else {
+  showLogin(navigator.onLine ? 'Sign in to Quick Add.' : 'Connect to the internet and sign in once to set up offline capture.');
+}
+if (!storageOK) status('Device storage is unavailable. Enable browser storage before capturing tasks.');
+void installOffline();
+void refreshAndSync();
 </script></body></html>
