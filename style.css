@@ -3279,3 +3279,148 @@ h1 {
   }
 
 }
+/* Inline rich notes — shared by task panels, subtasks and dashboard. */
+.task-inline-notes,
+.subtask-notes-container,
+.dashboard-notes-container {
+  min-width: 0;
+}
+.task-inline-notes {
+  margin-top: 12px;
+  margin-bottom: 8px;
+}
+.task-note-text,
+.task-note-editor {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #d6dbe2;
+  border-radius: 9px;
+  padding: 12px 14px;
+  color: #334155;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 1.55;
+}
+.task-note-text {
+  margin: 8px 0 4px;
+}
+.task-note-text p,
+.task-note-editor p {
+  margin: 0;
+}
+.task-note-editor {
+  min-height: 120px;
+  font-size: 16px;
+  margin-top: 8px;
+  outline: none;
+}
+.task-note-editor:focus {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+.task-note-editor:empty::before {
+  content: attr(data-placeholder);
+  color: #64748b;
+  pointer-events: none;
+}
+.task-note-edit-panel {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 10px;
+  margin: 6px 0;
+}
+.task-note-toolbar,
+.task-note-palette,
+.task-note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.task-note-toolbar,
+.task-note-palette {
+  margin-bottom: 8px;
+}
+.task-note-palette > span {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  flex-basis: 100%;
+}
+.task-note-toolbar button,
+.task-note-actions button,
+button.task-note-toggle {
+  background: #fff;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  padding: 7px 10px;
+  font-size: 13px;
+  min-height: 34px;
+}
+button.task-note-toggle {
+  background: transparent;
+  color: #1d4ed8;
+  border: none;
+  padding-left: 0;
+}
+.task-note-actions {
+  margin-top: 6px;
+}
+.task-note-actions button.task-note-save {
+  background: #15803d;
+  color: #fff;
+  border-color: #15803d;
+}
+.task-note-actions button.task-note-remove {
+  color: #b91c1c;
+}
+button.task-note-swatch {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid #64748b;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+button.task-note-swatch[aria-pressed="true"] {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+.task-note-message {
+  font-size: 13px;
+  color: #b45309;
+  margin-top: 8px;
+}
+.task-note-message:empty { display: none; }
+@media (pointer: coarse) {
+  button.task-note-swatch { width: 40px; height: 40px; }
+  .task-note-toolbar button,
+  .task-note-actions button,
+  button.task-note-toggle { min-height: 44px; }
+}
+
+.task-note-custom-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #475569;
+  cursor: pointer;
+}
+input.task-note-custom-colour {
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  padding: 3px;
+  background: white;
+  border: 1px solid #64748b;
+  border-radius: 8px;
+  cursor: pointer;
+}
+@media (pointer: coarse) {
+  input.task-note-custom-colour { width: 44px; height: 44px; }
+}

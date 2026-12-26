@@ -7364,10 +7364,13 @@ function showConnectionHandle(line) {
 }
 document.addEventListener("keydown", function (event) {
   const textEditor = event.target.closest
-    ? event.target.closest(".shape-text")
+    ? event.target.closest(".shape-text, .task-note-editor, input, textarea, select, [contenteditable='true']")
     : null;
 
-  if (textEditor) {
+  // Task editing must never trigger the canvas Delete/Backspace shortcuts.
+  if (textEditor ||
+      document.getElementById("taskPanelPage")?.style.display === "block" ||
+      document.getElementById("taskLibraryPage")?.style.display === "block") {
     return;
   }
 
@@ -10840,14 +10843,7 @@ function renderTaskItems() {
       details.appendChild(date);
     }
 
-    if (task.notes) {
-      const notes = document.createElement("div");
-
-      notes.className = "task-notes";
-      notes.textContent = task.notes;
-
-      details.appendChild(notes);
-    }
+    details.appendChild(renderInlineTaskNotes(task));
        details.appendChild(renderSubtasks(task));
 
     const actions = document.createElement("div");
@@ -10881,6 +10877,7 @@ function renderTaskItems() {
         return;
       }
 
+      clearTaskNoteDraftTree(task);
       topicTasks[currentTaskTopic] =
         getCurrentTopicTasks().filter(function (item) {
           return item.id !== task.id;
@@ -10962,16 +10959,9 @@ function editTopicTask(task) {
     return;
   }
 
-  const notes = prompt("Edit notes:", task.notes);
-
-  if (notes === null) {
-    return;
-  }
-
   task.name = name.trim();
   task.priority = normalisedPriority;
   task.dueDate = dueDate;
-  task.notes = notes.trim();
 
   saveTopicTasks();
   renderTaskItems();
@@ -11280,6 +11270,7 @@ function renderSubtasks(task, depth = 0) {
         return;
       }
 
+      clearTaskNoteDraftTree(subtask);
       task.subtasks = task.subtasks.filter(
         function (item) {
           return item.id !== subtask.id;
@@ -11364,181 +11355,475 @@ function renderSubtasks(task, depth = 0) {
   return container;
 }
 /* ========================================
-   SUBTASK NOTES
+   INLINE FORMATTED TASK NOTES
 ======================================== */
 
 const expandedSubtaskNoteIds = new Set();
+const taskNoteDrafts = new Map();
+const taskNoteRanges = new WeakMap();
 
-function renderSubtaskNotes(subtask) {
-  const container = document.createElement("div");
+const NOTE_TEXT_COLOURS = [
+  ["Default", "#334155"], ["Red", "#b91c1c"],
+  ["Orange", "#9a3412"], ["Green", "#166534"],
+  ["Blue", "#1d4ed8"], ["Purple", "#7e22ce"],
+  ["Black", "#111827"]
+];
 
-  container.className = "subtask-notes-container";
+const NOTE_BACKGROUNDS = [
+  ["Cream", "#fffbeb"], ["White", "#ffffff"],
+  ["Yellow", "#fef3c7"], ["Green", "#dcfce7"],
+  ["Blue", "#dbeafe"], ["Purple", "#f3e8ff"], ["Pink", "#fce7f3"]
+];
 
-  const hasNotes = Boolean(
-    subtask.notes && subtask.notes.trim()
-  );
+function taskNoteColour(value) {
+  // Accept only opaque RGB colours, never arbitrary CSS or URLs.
+  const colour = String(value || "").trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(colour)) return colour;
+  if (/^#[0-9a-f]{3}$/.test(colour)) {
+    return "#" + [...colour.slice(1)].map(c => c + c).join("");
+  }
 
-  const expanded =
-    expandedSubtaskNoteIds.has(subtask.id);
+  // Browsers commonly serialise a selected hex colour as rgb(r, g, b).
+  const rgb = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(colour);
+  const rgba = /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*1(?:\.0+)?\s*\)$/.exec(colour);
+  const modern = /^rgb\(\s*(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\s*\)$/.exec(colour);
+  const match = rgb || rgba || modern;
+  if (!match) return null;
+  const channels = match.slice(1, 4).map(Number);
+  if (channels.some(channel => channel < 0 || channel > 255)) return null;
+  return "#" + channels.map(channel => channel.toString(16).padStart(2, "0")).join("");
+}
 
-  /* NOTES TOGGLE BUTTON */
+// Never insert user or cloud-provided HTML into a live element. Parse in an
+// inert template, then build a new fragment from an explicit safe allowlist.
+function safeTaskNoteHTML(html) {
+  const template = document.createElement("template");
+  template.innerHTML = String(html || "");
+  const fragment = document.createDocumentFragment();
 
-  const toggle = document.createElement("button");
-
-  toggle.type = "button";
-  toggle.className = "subtask-notes-toggle";
-
-  toggle.textContent = expanded
-    ? "▾ Hide Notes"
-    : hasNotes
-      ? "▸ 📝 View Notes"
-      : "+ Add Notes";
-
-  toggle.setAttribute(
-    "aria-expanded",
-    String(expanded)
-  );
-
-  toggle.addEventListener("click", function () {
-    if (expandedSubtaskNoteIds.has(subtask.id)) {
-      expandedSubtaskNoteIds.delete(subtask.id);
-    } else {
-      expandedSubtaskNoteIds.add(subtask.id);
+  function copy(node, parent) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      parent.appendChild(document.createTextNode(node.nodeValue));
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const tag = node.tagName.toLowerCase();
+    if (["script", "style", "iframe", "object", "embed", "svg", "math",
+         "template", "img", "video", "audio", "input", "link", "meta"].includes(tag)) {
+      return;
     }
 
-    renderTaskItems();
+    const names = {
+      b: "strong", strong: "strong", i: "em", em: "em",
+      u: "u", br: "br", div: "div", p: "p", span: "span", font: "span"
+    };
+    const safeTag = Object.prototype.hasOwnProperty.call(names, tag) ? names[tag] : null;
+    if (!safeTag) {
+      Array.from(node.childNodes).forEach(child => copy(child, parent));
+      return;
+    }
+
+    const element = document.createElement(safeTag);
+    const colour = taskNoteColour(
+      node.style.color || (tag === "font" ? node.getAttribute("color") : "")
+    );
+    if (colour) element.style.color = colour;
+
+    // Browsers may emit inline styles when a formatting command is toggled.
+    const weight = node.style.fontWeight;
+    if (weight === "bold" || /^[6-9]00$/.test(weight)) element.style.fontWeight = "bold";
+    if (weight === "normal" || weight === "400") element.style.fontWeight = "normal";
+    if (["italic", "normal"].includes(node.style.fontStyle)) element.style.fontStyle = node.style.fontStyle;
+    const decoration = node.style.textDecorationLine || node.style.textDecoration;
+    if (decoration === "underline" || decoration === "none") element.style.textDecoration = decoration;
+
+    if (safeTag !== "br") Array.from(node.childNodes).forEach(child => copy(child, element));
+    parent.appendChild(element);
+  }
+
+  Array.from(template.content.childNodes).forEach(node => copy(node, fragment));
+  return fragment;
+}
+
+function serialiseTaskNote(html) {
+  const container = document.createElement("div");
+  container.appendChild(safeTaskNoteHTML(html));
+  return container.innerHTML;
+}
+
+function taskNoteFormat(task) {
+  const format = task.notesFormat;
+  // Older clients can edit the plain text. Do not render stale formatting.
+  return format && format.plain === (task.notes || "") &&
+    typeof format.html === "string" ? format : null;
+}
+
+function taskNoteSignature(task) {
+  return JSON.stringify([task.notes || "", task.notesFormat || null]);
+}
+
+function taskNoteBackground(task) {
+  return taskNoteColour(taskNoteFormat(task)?.background) ||
+    NOTE_BACKGROUNDS[0][1];
+}
+
+function renderTaskNoteText(task) {
+  const text = document.createElement("div");
+  text.className = "task-note-text";
+  text.style.backgroundColor = taskNoteBackground(task);
+  const format = taskNoteFormat(task);
+  if (format) text.appendChild(safeTaskNoteHTML(format.html));
+  else text.textContent = task.notes || "";
+  return text;
+}
+
+function startTaskNoteDraft(task) {
+  let draft = taskNoteDrafts.get(task.id);
+  if (draft) return draft;
+  const source = document.createElement("div");
+  const format = taskNoteFormat(task);
+  if (format) source.appendChild(safeTaskNoteHTML(format.html));
+  else source.textContent = task.notes || "";
+  draft = {
+    base: taskNoteSignature(task),
+    html: source.innerHTML,
+    plain: task.notes || "",
+    background: taskNoteBackground(task),
+    dirty: false
+  };
+  taskNoteDrafts.set(task.id, draft);
+  return draft;
+}
+
+function clearTaskNoteDraftTree(task) {
+  taskNoteDrafts.delete(task.id);
+  (Array.isArray(task.subtasks) ? task.subtasks : []).forEach(clearTaskNoteDraftTree);
+}
+
+window.addEventListener("beforeunload", function (event) {
+  if ([...taskNoteDrafts.values()].some(draft => draft.dirty)) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
+
+function rememberTaskNoteRange(editor) {
+  const selection = window.getSelection();
+  if (!selection || !selection.rangeCount) return;
+  const range = selection.getRangeAt(0);
+  if (editor.contains(range.startContainer) && editor.contains(range.endContainer)) {
+    taskNoteRanges.set(editor, range.cloneRange());
+  }
+}
+
+document.addEventListener("selectionchange", function () {
+  const selection = window.getSelection();
+  if (!selection || !selection.rangeCount) return;
+  const node = selection.anchorNode;
+  const element = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+  const editor = element && element.closest(".task-note-editor");
+  if (editor) rememberTaskNoteRange(editor);
+});
+
+function restoreTaskNoteRange(editor) {
+  const previous = taskNoteRanges.get(editor);
+  editor.focus({ preventScroll: true });
+  const selection = window.getSelection();
+  if (!selection) return;
+  if (previous && editor.contains(previous.startContainer) && editor.contains(previous.endContainer)) {
+    selection.removeAllRanges();
+    selection.addRange(previous);
+  } else {
+    const end = document.createRange();
+    end.selectNodeContents(editor);
+    end.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(end);
+  }
+}
+
+function taskNoteButton(label, action, className = "task-note-action") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.className = className;
+  button.addEventListener("click", action);
+  return button;
+}
+
+function renderTaskNoteEditor(task, draft, onDone) {
+  const panel = document.createElement("div");
+  panel.className = "task-note-edit-panel";
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "task-note-toolbar";
+  toolbar.setAttribute("role", "group");
+  toolbar.setAttribute("aria-label", "Note formatting");
+
+  const editor = document.createElement("div");
+  editor.className = "task-note-editor";
+  editor.contentEditable = "true";
+  editor.setAttribute("role", "textbox");
+  editor.setAttribute("aria-multiline", "true");
+  editor.setAttribute("aria-label", "Notes for " + task.name);
+  editor.dataset.placeholder = "Write your notes here…";
+  editor.style.backgroundColor = draft.background;
+  editor.appendChild(safeTaskNoteHTML(draft.html));
+
+  const message = document.createElement("div");
+  message.className = "task-note-message";
+  message.setAttribute("role", "status");
+
+  function readDraft() {
+    draft.html = editor.innerHTML;
+    draft.plain = editor.innerText.replace(/\u00a0/g, " ").trim();
+    draft.dirty = true;
+  }
+
+  editor.addEventListener("input", readDraft);
+  editor.addEventListener("keyup", () => rememberTaskNoteRange(editor));
+  editor.addEventListener("pointerup", () => rememberTaskNoteRange(editor));
+  editor.addEventListener("focus", () => rememberTaskNoteRange(editor));
+
+  function command(name, value) {
+    restoreTaskNoteRange(editor);
+    // Native editing commands preserve selection, undo and touch keyboard
+    // behaviour on browsers supporting contentEditable rich formatting.
+    let applied = false;
+    try { applied = document.execCommand(name, false, value); }
+    catch (error) { console.warn("Note formatting unavailable:", error); }
+    if (!applied) {
+      message.textContent = "This browser could not apply that formatting. Try selecting text first.";
+      return;
+    }
+    message.textContent = "";
+    rememberTaskNoteRange(editor);
+    readDraft();
+  }
+
+  function formattingButton(label, name, title, value) {
+    const button = taskNoteButton(label, () => command(name, value), "task-note-tool");
+    button.title = title;
+    button.setAttribute("aria-label", title);
+    // Keep the text range selected when a mouse or touch toolbar is tapped.
+    button.addEventListener("pointerdown", event => {
+      rememberTaskNoteRange(editor);
+      event.preventDefault();
+    });
+    return button;
+  }
+
+  const bold = formattingButton("B", "bold", "Bold");
+  bold.style.fontWeight = "bold";
+  const italic = formattingButton("I", "italic", "Italic");
+  italic.style.fontStyle = "italic";
+  const underline = formattingButton("U", "underline", "Underline");
+  underline.style.textDecoration = "underline";
+  toolbar.append(bold, italic, underline, formattingButton("Clear style", "removeFormat", "Clear text formatting"));
+
+  function paletteRow(label, colours, background) {
+    const row = document.createElement("div");
+    row.className = "task-note-palette";
+    const title = document.createElement("span");
+    title.textContent = label;
+    row.appendChild(title);
+    const buttons = [];
+
+    const custom = document.createElement("input");
+    custom.type = "color";
+    custom.className = "task-note-custom-colour";
+    custom.value = background ? draft.background : NOTE_TEXT_COLOURS[0][1];
+    custom.title = background ? "Choose custom note background" : "Choose custom text colour";
+    custom.setAttribute("aria-label", custom.title);
+
+    function applyBackground(colour) {
+      draft.background = colour;
+      editor.style.backgroundColor = colour;
+      draft.dirty = true;
+      custom.value = colour;
+      buttons.forEach(item => item.button.setAttribute("aria-pressed", String(item.colour === colour)));
+    }
+
+    colours.forEach(([name, colour]) => {
+      const button = background
+        ? taskNoteButton("", () => applyBackground(colour), "task-note-swatch")
+        : formattingButton("", "foreColor", name + " text", colour);
+      button.classList.add("task-note-swatch");
+      button.style.backgroundColor = colour;
+      button.title = background ? name + " note background" : name + " text";
+      button.setAttribute("aria-label", button.title);
+      if (background) button.setAttribute("aria-pressed", String(draft.background === colour));
+      else button.addEventListener("click", () => { custom.value = colour; });
+      buttons.push({button, colour});
+      row.appendChild(button);
+    });
+
+    // Save the range before the native picker takes focus. Do not prevent
+    // the default pointer action, because that opens the colour picker.
+    custom.addEventListener("pointerdown", () => rememberTaskNoteRange(editor));
+    custom.addEventListener("change", function () {
+      const colour = taskNoteColour(custom.value);
+      if (!colour) return;
+      if (background) applyBackground(colour);
+      else command("foreColor", colour);
+    });
+    const customWrap = document.createElement("label");
+    customWrap.className = "task-note-custom-wrap";
+    const customLabel = document.createElement("span");
+    customLabel.textContent = "Custom";
+    customWrap.append(custom, customLabel);
+    row.appendChild(customWrap);
+    return row;
+  }
+
+  // Paste only text; pasted markup, links and external images are not allowed.
+  editor.addEventListener("paste", function (event) {
+    event.preventDefault();
+    const text = event.clipboardData?.getData("text/plain") || "";
+    if (!text) return;
+    let inserted = false;
+    try { inserted = document.execCommand("insertText", false, text); }
+    catch {}
+    if (!inserted) {
+      const selection = window.getSelection();
+      if (selection && selection.rangeCount) {
+        const range = selection.getRangeAt(0);
+        if (editor.contains(range.startContainer) && editor.contains(range.endContainer)) {
+          range.deleteContents();
+          const node = document.createTextNode(text);
+          range.insertNode(node);
+          range.setStartAfter(node);
+          range.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      }
+    }
+    rememberTaskNoteRange(editor);
+    readDraft();
+  });
+  editor.addEventListener("drop", event => event.preventDefault());
+
+  const actions = document.createElement("div");
+  actions.className = "task-note-actions";
+
+  const save = taskNoteButton("Save notes", function () {
+    if (!taskCloud.ready || taskAuthChanging) {
+      message.textContent = "Wait for your tasks to load before saving.";
+      return;
+    }
+    if (taskNoteSignature(task) !== draft.base) {
+      message.textContent = "The saved note changed on another device. Your draft is still here. Copy your changes before cancelling and reopening the latest note.";
+      return;
+    }
+    readDraft();
+    task.notes = draft.plain;
+    if (task.notes) {
+      task.notesFormat = {
+        plain: task.notes,
+        html: serialiseTaskNote(draft.html),
+        background: draft.background
+      };
+    } else {
+      delete task.notesFormat;
+    }
+    taskNoteDrafts.delete(task.id);
+    saveTopicTasks();
+    onDone();
+  }, "task-note-action task-note-save");
+
+  const cancel = taskNoteButton("Cancel", function () {
+    if (draft.dirty && !confirm("Discard your unsaved note changes?")) return;
+    taskNoteDrafts.delete(task.id);
+    onDone();
   });
 
-  container.appendChild(toggle);
+  actions.append(save, cancel);
+  panel.append(toolbar, paletteRow("Text colour", NOTE_TEXT_COLOURS, false),
+    paletteRow("Note background", NOTE_BACKGROUNDS, true), editor, actions, message);
 
-  if (!expanded) {
-    return container;
+  if (taskNoteSignature(task) !== draft.base) {
+    message.textContent = "This note changed on another device. Your unsaved draft has been retained.";
+  }
+  return panel;
+}
+
+function renderInlineTaskNotes(task, mode = "task") {
+  const container = document.createElement("div");
+  container.className = mode === "task" ? "task-inline-notes" :
+    mode === "subtask" ? "subtask-notes-container" : "dashboard-notes-container";
+
+  const expandedIds = mode === "subtask" ? expandedSubtaskNoteIds :
+    mode === "dashboard" ? dashboardExpandedNoteIds : null;
+
+  function refreshView() {
+    if (mode === "dashboard") renderAllTasksDashboard();
+    else renderTaskItems();
   }
 
-  /* NOTES PANEL */
+  function draw() {
+    container.replaceChildren();
+    const hasNotes = Boolean(task.notes && task.notes.trim());
+    const draft = taskNoteDrafts.get(task.id);
+    const expanded = !expandedIds || expandedIds.has(task.id);
 
-  const panel = document.createElement("div");
+    if (expandedIds) {
+      const toggle = taskNoteButton(
+        expanded ? "▾ Hide notes" : draft ? "▸ Unsaved note" : hasNotes ? "▸ 📝 View notes" : "+ Add notes",
+        function () {
+          if (expanded) expandedIds.delete(task.id);
+          else {
+            expandedIds.add(task.id);
+            if (!hasNotes && !draft) startTaskNoteDraft(task);
+          }
+          draw();
+          if (!expanded && !hasNotes) {
+            container.querySelector(".task-note-editor")?.focus();
+          }
+        }, "task-note-toggle"
+      );
+      toggle.setAttribute("aria-expanded", String(expanded));
+      container.appendChild(toggle);
+      if (!expanded) return;
+    }
 
-  panel.className = "subtask-notes-panel";
+    if (draft) {
+      container.appendChild(renderTaskNoteEditor(task, draft, refreshView));
+      return;
+    }
 
-  function showEditor() {
-    panel.innerHTML = "";
-
-    const textarea = document.createElement("textarea");
-
-    textarea.className = "subtask-notes-editor";
-
-    textarea.placeholder =
-      "Enter notes, explanations or references...";
-
-    textarea.value = subtask.notes || "";
-
-    textarea.rows = 5;
-
-    textarea.setAttribute(
-      "aria-label",
-      "Notes for " + subtask.name
-    );
-
+    if (hasNotes) container.appendChild(renderTaskNoteText(task));
     const actions = document.createElement("div");
+    actions.className = "task-note-actions";
+    actions.appendChild(taskNoteButton(hasNotes ? "✎ Edit notes" : "+ Add notes", function () {
+      startTaskNoteDraft(task);
+      draw();
+      const editor = container.querySelector(".task-note-editor");
+      if (editor) editor.focus();
+    }));
 
-    actions.className = "subtask-notes-actions";
-
-    /* SAVE NOTES */
-
-    const saveBtn = document.createElement("button");
-
-    saveBtn.type = "button";
-    saveBtn.textContent = "Save Notes";
-    saveBtn.className = "subtask-notes-save";
-
-    saveBtn.addEventListener("click", function () {
-      subtask.notes = textarea.value.trim();
-
-      saveTopicTasks();
-      renderTaskItems();
-    });
-
-    /* CANCEL EDITING */
-
-    const cancelBtn = document.createElement("button");
-
-    cancelBtn.type = "button";
-    cancelBtn.textContent = "Cancel";
-
-    cancelBtn.addEventListener("click", function () {
-      if (!subtask.notes) {
-        expandedSubtaskNoteIds.delete(subtask.id);
-      }
-
-      renderTaskItems();
-    });
-
-    actions.appendChild(saveBtn);
-    actions.appendChild(cancelBtn);
-
-    panel.appendChild(textarea);
-    panel.appendChild(actions);
+    if (hasNotes) {
+      actions.appendChild(taskNoteButton("Remove notes", function () {
+        if (!taskCloud.ready || taskAuthChanging) return;
+        if (!confirm("Remove this note?")) return;
+        task.notes = "";
+        delete task.notesFormat;
+        taskNoteDrafts.delete(task.id);
+        if (expandedIds) expandedIds.delete(task.id);
+        saveTopicTasks();
+        refreshView();
+      }, "task-note-action task-note-remove"));
+    }
+    container.appendChild(actions);
   }
-
-  if (hasNotes) {
-
-    /* DISPLAY SAVED NOTES */
-
-    const notesText = document.createElement("div");
-
-    notesText.className = "subtask-notes-text";
-    notesText.textContent = subtask.notes;
-
-    const actions = document.createElement("div");
-
-    actions.className = "subtask-notes-actions";
-
-    /* EDIT NOTES */
-
-    const editBtn = document.createElement("button");
-
-    editBtn.type = "button";
-    editBtn.textContent = "Edit Notes";
-
-    editBtn.addEventListener("click", showEditor);
-
-    /* REMOVE NOTES */
-
-    const removeBtn = document.createElement("button");
-
-    removeBtn.type = "button";
-    removeBtn.textContent = "Remove Notes";
-
-    removeBtn.className = "subtask-notes-remove";
-
-    removeBtn.addEventListener("click", function () {
-      if (!confirm("Remove notes from this subtask?")) {
-        return;
-      }
-
-      subtask.notes = "";
-
-      expandedSubtaskNoteIds.delete(subtask.id);
-
-      saveTopicTasks();
-      renderTaskItems();
-    });
-
-    actions.appendChild(editBtn);
-    actions.appendChild(removeBtn);
-
-    panel.appendChild(notesText);
-    panel.appendChild(actions);
-
-  } else {
-    showEditor();
-  }
-
-  container.appendChild(panel);
-
+  draw();
   return container;
 }
+
+function renderSubtaskNotes(subtask) {
+  return renderInlineTaskNotes(subtask, "subtask");
+}
+
 /* ========================================
    TASK SEARCH, FILTERS AND SORTING
 ======================================== */
@@ -12637,62 +12922,7 @@ function walkDashboardSubtasks(task, callback) {
 /* RENDER NOTES */
 
 function renderDashboardNotes(task) {
-
-  const container = document.createElement("div");
-
-  container.className = "dashboard-notes-container";
-
-  if (!task.notes || !task.notes.trim()) {
-
-    return container;
-
-  }
-
-  const expanded =
-    dashboardExpandedNoteIds.has(task.id);
-
-  const button = createDashboardDetailButton(
-
-    expanded ? "▾ Hide Notes" : "▸ 📝 View Notes",
-
-    function () {
-
-      if (expanded) {
-
-        dashboardExpandedNoteIds.delete(task.id);
-
-      } else {
-
-        dashboardExpandedNoteIds.add(task.id);
-
-      }
-
-      renderAllTasksDashboard();
-
-    }
-
-  );
-
-  button.setAttribute(
-    "aria-expanded",
-    String(expanded)
-  );
-
-  container.appendChild(button);
-
-  if (expanded) {
-
-    const notes = document.createElement("div");
-
-    notes.className = "dashboard-notes-content";
-
-    notes.textContent = task.notes;
-
-    container.appendChild(notes);
-
-  }
-
-  return container;
+  return renderInlineTaskNotes(task, "dashboard");
 }
 /* RENDER NESTED DASHBOARD SUBTASKS */
 
@@ -13048,6 +13278,7 @@ function resetTaskCloudSession() {
   clearTimeout(taskCloud.timer);
   taskCloud = newTaskCloudState();
   topicTasks = Object.create(null);
+  taskNoteDrafts.clear();
   currentTaskTopic = null;
 
   if (taskLibraryPage.style.display === "block" ||

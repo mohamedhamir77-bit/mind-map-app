@@ -1,9 +1,324 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Add Task</title><link rel="apple-touch-icon" sizes="180x180" href="quick-add-icon.png"><meta name="apple-mobile-web-app-title" content="Add Task"><style>
 *{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#172033;font:16px system-ui,sans-serif}main{max-width:480px;margin:auto;padding:24px 18px}h1{font-size:30px;margin:8px 0}p{line-height:1.5}form{background:white;border:1px solid #dbe2ea;border-radius:18px;padding:20px;margin:20px 0}label{display:block;font-weight:600;margin:16px 0 6px}input,textarea,select,button{font:inherit;width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:10px;min-height:46px;background:white;color:inherit}textarea{resize:vertical}button{background:#2563eb;color:white;font-weight:600;border:0;margin-top:18px}button:disabled{opacity:.5}#logout{background:transparent;color:#475569;width:auto;margin:0;padding:8px}#status{white-space:pre-wrap;overflow-wrap:anywhere}header{display:flex;justify-content:space-between;align-items:center} [hidden]{display:none!important}a{color:#2563eb}#queue-info{font-size:14px;color:#475569}#offline-info{font-size:13px;color:#475569}#retry{margin:0 0 14px;background:#e7eefb;color:#174ea6}#account{font-size:13px;color:#475569;overflow-wrap:anywhere}#captureDetails{margin-top:14px}#captureDetails summary{color:#475569;font-size:14px;cursor:pointer;line-height:1.5;padding:8px 0;overflow-wrap:anywhere}#destinationLabel{font-weight:600}#capture>label:first-child{margin-top:0}
-</style></head><body><main><header><small>MY LEARNING LIBRARY</small><button id="logout" hidden>Sign out</button></header><h1>Quick Add Task</h1><p>Capture a task and find it on your iPad or computer.</p><form id="login" hidden><label for="email">Email</label><input id="email" type="email" autocomplete="username" required><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required><button>Sign in</button></form><p id="account" hidden></p><form id="capture" hidden><label for="name">What do you need to do?</label><textarea id="name" rows="3" required maxlength="2000" placeholder="Type or dictate a task"></textarea><details id="captureDetails"><summary>Additional details (optional) · <span id="destinationLabel">General Task Inbox</span></summary><label for="topic">Task destination</label><select id="topic" required></select><label for="priority">Priority</label><select id="priority"><option>Low</option><option selected>Normal</option><option>High</option></select><label for="due">Due date (optional)</label><input id="due" type="date"><label for="notes">Notes (optional)</label><textarea id="notes" rows="4" placeholder="Type or dictate additional information"></textarea></details><button id="save" type="submit">+ Add Task</button></form><p id="status" role="status" aria-live="polite">Connecting…</p><p id="queue-info" hidden></p><button id="retry" hidden>Retry sync</button><p id="offline-info" hidden></p><a href="index.html">Open full library</a></main><script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script>
+
+/* Touch-friendly rich notes within the optional-details panel. */
+#notes {
+  box-sizing:border-box; width:100%; min-height:120px; border:1px solid #cbd5e1;
+  border-radius:10px; padding:12px; background:#fffbeb; color:#334155;
+  font:16px/1.55 system-ui,sans-serif; white-space:pre-wrap; overflow-wrap:anywhere;
+}
+#notes:focus {outline:2px solid #2563eb;outline-offset:2px}
+#notes:empty::before {content:attr(data-placeholder);color:#64748b;pointer-events:none}
+#notes p {margin:0}
+#mobileNoteFormatting {margin:6px 0 10px}
+#mobileNoteFormatting summary {font-weight:600;color:#1d4ed8;padding:10px 0;min-height:44px;cursor:pointer}
+#mobileNoteTools {padding:8px;background:#f8fafc;border:1px solid #dbe2ea;border-radius:10px}
+.mobile-note-tools,.mobile-note-palette {display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-bottom:10px}
+.mobile-note-palette-label {width:100%;font-size:13px;color:#475569;font-weight:600}
+#mobileNoteTools button.mobile-note-tool {
+  width:auto;min-width:44px;min-height:44px;padding:8px 10px;margin:0;
+  border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#334155;font-size:15px;
+}
+#mobileNoteTools button.mobile-note-swatch {
+  box-sizing:border-box;width:44px;height:44px;min-width:44px;min-height:44px;
+  padding:0;margin:0;border:1px solid #64748b;border-radius:9px;flex-shrink:0;
+}
+#mobileNoteTools button.mobile-note-swatch[aria-pressed="true"] {outline:2px solid #2563eb;outline-offset:2px}
+#mobileNoteTools .mobile-note-custom-wrap {display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#475569;margin:0}
+#mobileNoteTools input.mobile-note-custom {width:44px;height:44px;min-height:44px;padding:3px;border:1px solid #64748b;border-radius:8px;flex-shrink:0}
+#noteFormatStatus {font-size:13px;color:#b45309;margin:4px 0}
+#noteFormatStatus:empty {display:none}
+</style></head><body><main><header><small>MY LEARNING LIBRARY</small><button id="logout" hidden>Sign out</button></header><h1>Quick Add Task</h1><p>Capture a task and find it on your iPad or computer.</p><form id="login" hidden><label for="email">Email</label><input id="email" type="email" autocomplete="username" required><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required><button>Sign in</button></form><p id="account" hidden></p><form id="capture" hidden><label for="name">What do you need to do?</label><textarea id="name" rows="3" required maxlength="2000" placeholder="Type or dictate a task"></textarea><details id="captureDetails"><summary>Additional details (optional) · <span id="destinationLabel">General Task Inbox</span></summary><label for="topic">Task destination</label><select id="topic" required></select><label for="priority">Priority</label><select id="priority"><option>Low</option><option selected>Normal</option><option>High</option></select><label for="due">Due date (optional)</label><input id="due" type="date"><label for="notes">Notes (optional)</label><details id="mobileNoteFormatting"><summary>Formatting &amp; colours</summary><div id="mobileNoteTools"></div><p id="noteFormatStatus" role="status"></p></details><div id="notes" contenteditable="true" role="textbox" aria-label="Notes (optional)" aria-multiline="true" spellcheck="true" data-placeholder="Type or dictate additional information"></div></details><button id="save" type="submit">+ Add Task</button></form><p id="status" role="status" aria-live="polite">Connecting…</p><p id="queue-info" hidden></p><button id="retry" hidden>Retry sync</button><p id="offline-info" hidden></p><a href="index.html">Open full library</a></main><script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script>
 const db = window.supabase?.createClient('https://ozjpfrserwtmceezvalo.supabase.co','sb_publishable_RiJZXka04VC85cVq_hC_GA__fYN3q-Q');
 const $ = id => document.getElementById(id);
+const NOTE_TEXT_COLOURS = [
+  ["Default", "#334155"], ["Red", "#b91c1c"],
+  ["Orange", "#9a3412"], ["Green", "#166534"],
+  ["Blue", "#1d4ed8"], ["Purple", "#7e22ce"],
+  ["Black", "#111827"]
+];
+
+const NOTE_BACKGROUNDS = [
+  ["Cream", "#fffbeb"], ["White", "#ffffff"],
+  ["Yellow", "#fef3c7"], ["Green", "#dcfce7"],
+  ["Blue", "#dbeafe"], ["Purple", "#f3e8ff"], ["Pink", "#fce7f3"]
+];
+
+function taskNoteColour(value) {
+  // Accept only opaque RGB colours, never arbitrary CSS or URLs.
+  const colour = String(value || "").trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(colour)) return colour;
+  if (/^#[0-9a-f]{3}$/.test(colour)) {
+    return "#" + [...colour.slice(1)].map(c => c + c).join("");
+  }
+
+  // Browsers commonly serialise a selected hex colour as rgb(r, g, b).
+  const rgb = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(colour);
+  const rgba = /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*1(?:\.0+)?\s*\)$/.exec(colour);
+  const modern = /^rgb\(\s*(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\s*\)$/.exec(colour);
+  const match = rgb || rgba || modern;
+  if (!match) return null;
+  const channels = match.slice(1, 4).map(Number);
+  if (channels.some(channel => channel < 0 || channel > 255)) return null;
+  return "#" + channels.map(channel => channel.toString(16).padStart(2, "0")).join("");
+}
+
+// Never insert user or cloud-provided HTML into a live element. Parse in an
+// inert template, then build a new fragment from an explicit safe allowlist.
+function safeTaskNoteHTML(html) {
+  const template = document.createElement("template");
+  template.innerHTML = String(html || "");
+  const fragment = document.createDocumentFragment();
+
+  function copy(node, parent) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      parent.appendChild(document.createTextNode(node.nodeValue));
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const tag = node.tagName.toLowerCase();
+    if (["script", "style", "iframe", "object", "embed", "svg", "math",
+         "template", "img", "video", "audio", "input", "link", "meta"].includes(tag)) {
+      return;
+    }
+
+    const names = {
+      b: "strong", strong: "strong", i: "em", em: "em",
+      u: "u", br: "br", div: "div", p: "p", span: "span", font: "span"
+    };
+    const safeTag = Object.prototype.hasOwnProperty.call(names, tag) ? names[tag] : null;
+    if (!safeTag) {
+      Array.from(node.childNodes).forEach(child => copy(child, parent));
+      return;
+    }
+
+    const element = document.createElement(safeTag);
+    const colour = taskNoteColour(
+      node.style.color || (tag === "font" ? node.getAttribute("color") : "")
+    );
+    if (colour) element.style.color = colour;
+
+    // Browsers may emit inline styles when a formatting command is toggled.
+    const weight = node.style.fontWeight;
+    if (weight === "bold" || /^[6-9]00$/.test(weight)) element.style.fontWeight = "bold";
+    if (weight === "normal" || weight === "400") element.style.fontWeight = "normal";
+    if (["italic", "normal"].includes(node.style.fontStyle)) element.style.fontStyle = node.style.fontStyle;
+    const decoration = node.style.textDecorationLine || node.style.textDecoration;
+    if (decoration === "underline" || decoration === "none") element.style.textDecoration = decoration;
+
+    if (safeTag !== "br") Array.from(node.childNodes).forEach(child => copy(child, element));
+    parent.appendChild(element);
+  }
+
+  Array.from(template.content.childNodes).forEach(node => copy(node, fragment));
+  return fragment;
+}
+
+function serialiseTaskNote(html) {
+  const container = document.createElement("div");
+  container.appendChild(safeTaskNoteHTML(html));
+  return container.innerHTML;
+}
+
+// The editor is part of this self-contained offline page, not an external widget.
+let mobileNoteRange = null;
+let mobileNotePlain = "";
+let mobileNoteBackground = NOTE_BACKGROUNDS[0][1];
+
+function rememberMobileNoteRange() {
+  const editor = $('notes');
+  const selection = window.getSelection();
+  if (!selection || !selection.rangeCount) return;
+  const range = selection.getRangeAt(0);
+  if (editor.contains(range.startContainer) && editor.contains(range.endContainer)) {
+    mobileNoteRange = range.cloneRange();
+  }
+}
+
+function restoreMobileNoteRange() {
+  const editor = $('notes');
+  const previous = mobileNoteRange;
+  editor.focus({preventScroll:true});
+  const selection = window.getSelection();
+  if (!selection) return;
+  let target = previous;
+  if (!target || !editor.contains(target.startContainer) || !editor.contains(target.endContainer)) {
+    target = document.createRange();
+    target.selectNodeContents(editor);
+    target.collapse(false);
+  }
+  selection.removeAllRanges();
+  selection.addRange(target);
+}
+
+function rememberMobileNoteText() {
+  // Cache visible text while editing: innerText on a collapsed details panel
+  // would otherwise drop line breaks between its block elements.
+  mobileNotePlain = $('notes').innerText.replace(/\u00a0/g," ").trim();
+}
+
+function mobileNoteCommand(name, value) {
+  restoreMobileNoteRange();
+  let applied = false;
+  try { applied = document.execCommand(name,false,value); } catch {}
+  $('noteFormatStatus').textContent = applied ? "" : "Select some note text and try again.";
+  if (applied) {
+    rememberMobileNoteRange();
+    rememberMobileNoteText();
+  }
+}
+
+function mobileNoteTool(label, title, command, value) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.title = title;
+  button.setAttribute("aria-label",title);
+  button.className = "mobile-note-tool";
+  button.addEventListener("pointerdown",event => {
+    rememberMobileNoteRange();
+    event.preventDefault();
+  });
+  button.addEventListener("click",() => mobileNoteCommand(command,value));
+  return button;
+}
+
+function mobileNotePalette(label,colours,background) {
+  const row = document.createElement("div");
+  row.className = "mobile-note-palette";
+  const heading = document.createElement("span");
+  heading.className = "mobile-note-palette-label";
+  heading.textContent = label;
+  row.appendChild(heading);
+
+  const custom = document.createElement("input");
+  custom.type = "color";
+  custom.className = "mobile-note-custom";
+  custom.id = background ? "mobileNoteBackgroundPicker" : "mobileNoteTextPicker";
+  custom.value = background ? mobileNoteBackground : NOTE_TEXT_COLOURS[0][1];
+  custom.setAttribute("aria-label",background ? "Custom note background" : "Custom text colour");
+  const swatches = [];
+
+  function setBackground(colour) {
+    mobileNoteBackground = colour;
+    $('notes').style.backgroundColor = colour;
+    custom.value = colour;
+    swatches.forEach(item => item.button.setAttribute("aria-pressed",String(item.colour === colour)));
+  }
+
+  colours.forEach(([name,colour]) => {
+    let button;
+    if (background) {
+      button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("aria-label",name+" note background");
+      button.setAttribute("aria-pressed",String(colour===mobileNoteBackground));
+      button.addEventListener("click",() => setBackground(colour));
+    } else {
+      button = mobileNoteTool("",name+" text colour","foreColor",colour);
+      button.addEventListener("click",() => {custom.value = colour;});
+    }
+    button.classList.add("mobile-note-swatch");
+    button.style.backgroundColor = colour;
+    swatches.push({button,colour});
+    row.appendChild(button);
+  });
+
+  custom.addEventListener("pointerdown",rememberMobileNoteRange);
+  custom.addEventListener("change",() => {
+    const colour = taskNoteColour(custom.value);
+    if (!colour) return;
+    if (background) setBackground(colour);
+    else mobileNoteCommand("foreColor",colour);
+  });
+  const wrapper = document.createElement("label");
+  wrapper.className = "mobile-note-custom-wrap";
+  const customLabel = document.createElement("span");
+  customLabel.textContent = "Custom";
+  wrapper.append(custom,customLabel);
+  row.appendChild(wrapper);
+  if (background) row.resetBackground = () => setBackground(NOTE_BACKGROUNDS[0][1]);
+  return row;
+}
+
+function initMobileNotes() {
+  const editor = $('notes');
+  editor.style.backgroundColor = mobileNoteBackground;
+  const tools = document.createElement("div");
+  tools.className = "mobile-note-tools";
+  const bold = mobileNoteTool("B","Bold","bold");
+  bold.style.fontWeight = "bold";
+  const italic = mobileNoteTool("I","Italic","italic");
+  italic.style.fontStyle = "italic";
+  const underline = mobileNoteTool("U","Underline","underline");
+  underline.style.textDecoration = "underline";
+  tools.append(bold,italic,underline,mobileNoteTool("Clear style","Clear text formatting","removeFormat"));
+  const text = mobileNotePalette("Text colour",NOTE_TEXT_COLOURS,false);
+  const background = mobileNotePalette("Note background",NOTE_BACKGROUNDS,true);
+  background.id = "mobileNoteBackgroundPalette";
+  $('mobileNoteTools').append(tools,text,background);
+
+  document.addEventListener("selectionchange",rememberMobileNoteRange);
+  editor.addEventListener("input",rememberMobileNoteText);
+  editor.addEventListener("keyup",rememberMobileNoteRange);
+  editor.addEventListener("pointerup",rememberMobileNoteRange);
+  editor.addEventListener("focus",rememberMobileNoteRange);
+  editor.addEventListener("paste",event => {
+    event.preventDefault();
+    const plain = event.clipboardData?.getData("text/plain") || "";
+    if (!plain) return;
+    let inserted = false;
+    try { inserted = document.execCommand("insertText",false,plain); } catch {}
+    if (!inserted) {
+      const selection = window.getSelection();
+      if (selection && selection.rangeCount) {
+        const range = selection.getRangeAt(0);
+        if (editor.contains(range.startContainer) && editor.contains(range.endContainer)) {
+          range.deleteContents();
+          const node = document.createTextNode(plain);
+          range.insertNode(node);
+          range.setStartAfter(node);
+          range.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      }
+    }
+    rememberMobileNoteRange();
+    rememberMobileNoteText();
+  });
+  editor.addEventListener("drop",event => event.preventDefault());
+}
+
+function resetMobileNotes() {
+  $('notes').replaceChildren();
+  mobileNotePlain = "";
+  mobileNoteRange = null;
+  mobileNoteBackground = NOTE_BACKGROUNDS[0][1];
+  $('mobileNoteBackgroundPalette').resetBackground();
+  $('mobileNoteTextPicker').value = NOTE_TEXT_COLOURS[0][1];
+  $('noteFormatStatus').textContent = "";
+  $('mobileNoteFormatting').open = false;
+}
+
+function captureMobileNotes() {
+  // If the editor is visible, refresh its plain-text representation. When
+  // collapsed, retain the last visible text, including original line breaks.
+  if ($('captureDetails').open) rememberMobileNoteText();
+  const plain = mobileNotePlain;
+  if (!plain) return {notes:""};
+  return {
+    notes:plain,
+    notesFormat:{
+      plain,
+      html:serialiseTaskNote($('notes').innerHTML),
+      background:mobileNoteBackground
+    }
+  };
+}
+
+initMobileNotes();
 const INBOX = "__general_task_inbox_v1__";
 const ACCOUNT = "quickAddAccount:v1";
 const PREFIX = "quickAddPending:v1:";
@@ -73,7 +388,7 @@ function showLogin(message) {
   updateQueue(); status(message);
 }
 function clearForm() {
-  $('name').value = ''; $('notes').value = ''; $('due').value = '';
+  $('name').value = ''; resetMobileNotes(); $('due').value = '';
   $('priority').value = 'Normal'; $('topic').value = INBOX;
   $('captureDetails').open = false;
   updateDestinationLabel();
@@ -202,7 +517,7 @@ $('capture').onsubmit = e => {
   if (!name) return;
   const createdAt = new Date().toISOString();
   const task = {id:crypto.randomUUID(), name, priority:$('priority').value, dueDate:$('due').value,
-    notes:$('notes').value.trim(), completed:false, subtasks:[], createdAt};
+    ...captureMobileNotes(), completed:false, subtasks:[], createdAt};
   const record = {owner, topic:$('topic').value || INBOX, task, createdAt};
   try {
     localStorage.setItem(queueKey(owner, task.id), JSON.stringify(record));
