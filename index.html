@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>My Learning Library</title>
-    <link rel="stylesheet" href="style.css?v=105" />
+    <link rel="stylesheet" href="style.css?v=106" />
   </head>
 
   <body>
@@ -172,40 +172,32 @@
     <div id="taskProgressBar"></div>
   </div>
 
-  <button type="button" id="toggleTaskFormBtn"
-  aria-expanded="false"
-  aria-controls="taskCreateForm">
-  + Add New Task
-</button>
-
-<form id="taskCreateForm" hidden>
-    <input
-      type="text"
-      id="taskNameInput"
-      placeholder="Enter a new task..."
-      required
-    />
-
-    <select id="taskPriorityInput">
-      <option value="Low">Low priority</option>
-      <option value="Normal" selected>Normal priority</option>
-      <option value="High">High priority</option>
-    </select>
-
-    <label for="taskDueDateInput">Due date (optional)</label>
-
-    <input
-      type="date"
-      id="taskDueDateInput"
-    />
-
-    <textarea
-      id="taskNotesInput"
-      placeholder="Additional notes (optional)"
-    ></textarea>
-
-    <button type="submit">+ Add Task</button>
-
+  <form id="taskCreateForm">
+    <div class="task-quick-add-row">
+      <input
+        type="text"
+        id="taskNameInput"
+        placeholder="Enter a new task..."
+        aria-label="New task"
+        required
+      />
+      <button type="submit">+ Add Task</button>
+    </div>
+    <details id="taskCreateDetails">
+      <summary>Additional details (optional)</summary>
+      <div class="task-create-fields">
+        <label for="taskPriorityInput">Priority</label>
+        <select id="taskPriorityInput">
+          <option value="Low">Low priority</option>
+          <option value="Normal" selected>Normal priority</option>
+          <option value="High">High priority</option>
+        </select>
+        <label for="taskDueDateInput">Due date (optional)</label>
+        <input type="date" id="taskDueDateInput" />
+        <label for="taskNotesInput">Notes (optional)</label>
+        <textarea id="taskNotesInput" placeholder="Additional notes"></textarea>
+      </div>
+    </details>
   </form>
 <div id="taskViewControls">
 
@@ -420,6 +412,6 @@
       <!-- canvasWorkspace -->
     </div>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="script.js?v=182"></script>
+    <script src="script.js?v=183"></script>
   </body>
 </html>

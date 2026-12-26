@@ -10620,7 +10620,6 @@ function openTaskPanel(topic) {
 
   taskPanelTitle.textContent = taskPanelLabel(topic);
   document.getElementById("taskOpenMindMapBtn").style.display = topic === GENERAL_INBOX ? "none" : "";
-  setTaskFormExpanded(false);
   resetTaskView();
   renderTaskItems();
 
@@ -10683,6 +10682,9 @@ const taskCreateForm =
 const taskNameInput =
   document.getElementById("taskNameInput");
 
+const taskCreateDetails =
+  document.getElementById("taskCreateDetails");
+
 const taskPriorityInput =
   document.getElementById("taskPriorityInput");
 
@@ -10715,7 +10717,7 @@ function saveTopicTasks() {
 taskCreateForm.addEventListener("submit", function (event) {
   event.preventDefault();
 
-  if (!currentTaskTopic) {
+  if (!currentTaskTopic || !taskCloud.ready || taskAuthChanging) {
     return;
   }
 
@@ -10731,15 +10733,18 @@ taskCreateForm.addEventListener("submit", function (event) {
     priority: taskPriorityInput.value,
     dueDate: taskDueDateInput.value,
     notes: taskNotesInput.value.trim(),
-    completed: false
+    createdAt: new Date().toISOString(),
+    completed: false,
+    subtasks: []
   });
 
   saveTopicTasks();
 
   taskCreateForm.reset();
-  setTaskFormExpanded(false);
+  taskCreateDetails.open = false;
 
   renderTaskItems();
+  taskNameInput.focus({ preventScroll: true });
 });
 
 function renderTaskItems() {
@@ -10823,6 +10828,7 @@ function renderTaskItems() {
 
     details.appendChild(title);
     details.appendChild(priority);
+    details.appendChild(createTaskAddedLabel(task));
 
     if (task.dueDate) {
       const date = document.createElement("div");
@@ -10971,34 +10977,54 @@ function editTopicTask(task) {
   renderTaskItems();
 }
 /* ========================================
-   COLLAPSIBLE TASK CREATION FORM
+   TASK CREATION DATE
 ======================================== */
 
-const toggleTaskFormBtn =
-  document.getElementById("toggleTaskFormBtn");
+function getTaskCreatedTime(task) {
+  if (typeof task.createdAt === "string" && task.createdAt) {
+    const timestamp = Date.parse(task.createdAt);
+    if (Number.isFinite(timestamp)) return timestamp;
+  }
 
-function setTaskFormExpanded(expanded) {
-  taskCreateForm.hidden = !expanded;
+  // Legacy desktop tasks used a timestamp-based ID. UUID-based
+  // mobile tasks do not contain a recoverable creation date.
+  const legacy = /^(\d{13})-[a-z0-9]+$/i.exec(String(task.id || ""));
+  if (legacy) {
+    const timestamp = Number(legacy[1]);
+    if (timestamp >= Date.UTC(2000, 0, 1) &&
+        timestamp < Date.UTC(2100, 0, 1)) {
+      return timestamp;
+    }
+  }
 
-  toggleTaskFormBtn.textContent = expanded
-    ? "− Close Task Form"
-    : "+ Add New Task";
-
-  toggleTaskFormBtn.setAttribute(
-    "aria-expanded",
-    String(expanded)
-  );
+  return null;
 }
 
-toggleTaskFormBtn.addEventListener("click", function () {
-  const expanded = taskCreateForm.hidden;
-
-  setTaskFormExpanded(expanded);
-
-  if (expanded) {
-    taskNameInput.focus();
+function createTaskAddedLabel(task) {
+  const label = document.createElement("span");
+  label.className = "task-added-date";
+  const timestamp = getTaskCreatedTime(task);
+  if (timestamp === null) {
+    label.textContent = "Added: not recorded";
+  } else {
+    const date = new Date(timestamp);
+    label.textContent = "Added: " + date.toLocaleDateString("en-GB", {
+      day: "numeric", month: "short", year: "numeric"
+    });
+    label.title = date.toLocaleString("en-GB");
   }
-});
+  return label;
+}
+
+function compareTaskCreated(a, b, newestFirst) {
+  const first = getTaskCreatedTime(a);
+  const second = getTaskCreatedTime(b);
+  // Unknown dates always follow tasks with known dates.
+  if (first === null) return second === null ? 0 : 1;
+  if (second === null) return -1;
+  return newestFirst ? second - first : first - second;
+}
+
 /* ========================================
    NESTED SUBTASK MANAGEMENT
 ======================================== */
@@ -11274,6 +11300,7 @@ function renderSubtasks(task, depth = 0) {
     row.appendChild(actions);
 
     branch.appendChild(row);
+    branch.appendChild(createTaskAddedLabel(subtask));
     branch.appendChild(renderSubtaskNotes(subtask));
 
     /* RECURSIVE NESTED SUBTASKS */
@@ -11316,6 +11343,7 @@ function renderSubtasks(task, depth = 0) {
         Math.random().toString(36).slice(2),
 
       name: name,
+      createdAt: new Date().toISOString(),
 
       completed: false,
 
@@ -11654,12 +11682,6 @@ function getVisibleTasks(tasks) {
     Low: 3
   };
 
-  function getCreatedTime(task) {
-    return Number(
-      String(task.id).split("-")[0]
-    ) || 0;
-  }
-
   switch (sort) {
 
     case "due":
@@ -11682,15 +11704,13 @@ function getVisibleTasks(tasks) {
 
     case "newest":
       result.sort(function (a, b) {
-        return getCreatedTime(b) -
-          getCreatedTime(a);
+        return compareTaskCreated(a, b, true);
       });
       break;
 
     case "oldest":
       result.sort(function (a, b) {
-        return getCreatedTime(a) -
-          getCreatedTime(b);
+        return compareTaskCreated(a, b, false);
       });
       break;
 
@@ -12292,6 +12312,7 @@ function renderDashboardTask(entry) {
   metadata.appendChild(priority);
 
   metadata.appendChild(date);
+  metadata.appendChild(createTaskAddedLabel(task));
 
   row.appendChild(metadata);
 
@@ -12785,6 +12806,7 @@ function renderDashboardSubtasks(task) {
     header.appendChild(name);
 
     branch.appendChild(header);
+    branch.appendChild(createTaskAddedLabel(child));
 
     branch.appendChild(
       renderDashboardNotes(child)
@@ -13041,6 +13063,7 @@ function resetTaskCloudSession() {
   taskPanelList.innerHTML = "";
   taskPanelTitle.textContent = "";
   taskCreateForm.reset();
+  taskCreateDetails.open = false;
   setTaskSyncStatus("not loaded");
 }
 
