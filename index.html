@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>My Learning Library</title>
-    <link rel="stylesheet" href="style.css?v=108" />
+    <link rel="stylesheet" href="style.css?v=111" />
   </head>
 
   <body>
@@ -22,6 +22,7 @@
       <button type="button" id="createFolderBtn">+ Create Folder</button>
       <button type="button" id="createCategoryBtn">+ Create Category</button>
       <button type="button" id="openTaskLibraryBtn">✓ Task Panels</button>
+      <button type="button" id="openCalendarBtn">📅 Calendar</button>
     </div>
     <div id="categoryCreator" style="display: none">
       <div class="category-creator-box">
@@ -112,11 +113,12 @@
       </div>
     </div>
 
-    <h2>My Topics</h2>
+    <h2 id="libraryTopicsHeading">My Topics</h2>
 
     <ul id="topicList"></ul>
     <div id="taskLibraryPage" style="display: none">
   <button type="button" id="taskLibraryBackBtn">← Back to Library</button>
+  <button type="button" id="taskLibraryCalendarBtn" class="calendar-nav-btn">📅 Calendar</button>
 
   <h2>Task Panels</h2>
 <section id="allTasksDashboard">
@@ -130,7 +132,7 @@
     <input
       type="search"
       id="dashboardSearchInput"
-      placeholder="Search across all mind maps..."
+      placeholder="Search across all task panels..."
       aria-label="Search all tasks"
     />
 
@@ -150,17 +152,31 @@
 
 </section>
 
-<h3>Individual Task Panels</h3>
+<section class="task-panel-section task-category-section">
+  <div class="task-category-header">
+    <h3>Standalone Task Categories</h3>
+    <button type="button" id="addTaskCategoryBtn">+ New Category</button>
+  </div>
+  <div id="standaloneCategoryList"></div>
+</section>
+<section class="task-panel-section">
+  <h3>Mind-map Task Panels</h3>
   <div id="taskPanelList"></div>
+</section>
 </div>
 
 <div id="taskPanelPage" style="display: none">
   <div class="task-navigation">
     <button type="button" id="taskPanelBackBtn">← Task Panels</button>
+    <button type="button" id="taskPanelCalendarBtn" class="calendar-nav-btn">📅 Calendar</button>
     <button type="button" id="taskOpenMindMapBtn">Open Mind Map →</button>
   </div>
 
   <h2 id="taskPanelTitle"></h2>
+  <div id="taskCategoryActions" hidden>
+    <button type="button" id="renameTaskCategoryBtn">Rename category</button>
+    <button type="button" id="deleteTaskCategoryBtn">Delete empty category</button>
+  </div>
 
   <div id="taskPanelContent">
 
@@ -194,6 +210,8 @@
         </select>
         <label for="taskDueDateInput">Due date (optional)</label>
         <input type="date" id="taskDueDateInput" />
+        <label for="taskPlannedDateInput">Planned date (optional)</label>
+        <input type="date" id="taskPlannedDateInput" />
         <label for="taskNotesInput">Notes (optional)</label>
         <textarea id="taskNotesInput" placeholder="Additional notes"></textarea>
       </div>
@@ -240,6 +258,82 @@
 
 </div>
 </div>
+<section id="calendarPage" style="display:none">
+  <div class="calendar-top-nav">
+    <button type="button" id="calendarLibraryBack">← Library</button>
+    <button type="button" id="calendarTasksBack">✓ Task Panels</button>
+  </div>
+  <div class="calendar-title-row">
+    <h2>Calendar</h2>
+    <div class="calendar-actions">
+      <button type="button" id="calendarNewEvent">+ Event</button>
+      <button type="button" id="calendarPlanTask">+ Plan task</button>
+    </div>
+  </div>
+
+  <div class="calendar-controls">
+    <div class="calendar-view-switch" role="group" aria-label="Calendar view">
+      <button type="button" data-calendar-view="month" aria-pressed="true">Month</button>
+      <button type="button" data-calendar-view="week" aria-pressed="false">Week</button>
+      <button type="button" data-calendar-view="agenda" aria-pressed="false">Agenda</button>
+    </div>
+    <div class="calendar-period-controls">
+      <button type="button" id="calendarPrev" aria-label="Previous period">‹</button>
+      <button type="button" id="calendarToday">Today</button>
+      <button type="button" id="calendarSync" title="Refresh from cloud">↻ Sync</button>
+      <button type="button" id="calendarNext" aria-label="Next period">›</button>
+      <input type="date" id="calendarJumpDate" aria-label="Go to date" />
+    </div>
+  </div>
+  <h3 id="calendarPeriodTitle" aria-live="polite"></h3>
+  <div class="calendar-legend">
+    <span><i class="calendar-dot calendar-event"></i>Event</span>
+    <span><i class="calendar-dot calendar-planned"></i>Planned task</span>
+    <span><i class="calendar-dot calendar-due"></i>Task due</span>
+    <label><input type="checkbox" id="calendarShowCompleted" /> Show completed</label>
+  </div>
+  <div id="calendarGrid" class="calendar-grid" aria-label="Calendar dates"></div>
+
+  <form id="calendarEventForm" class="calendar-editor" hidden>
+    <h3 id="calendarEventFormTitle">New event</h3>
+    <label for="calendarEventTitle">Event name</label>
+    <input type="text" id="calendarEventTitle" required maxlength="200" placeholder="e.g. Appointment" />
+    <label for="calendarEventDate">Date</label>
+    <input type="date" id="calendarEventDate" required />
+    <div class="calendar-time-row">
+      <label>Start time (optional)<input type="time" id="calendarEventStart" /></label>
+      <label>End time (optional)<input type="time" id="calendarEventEnd" /></label>
+    </div>
+    <label for="calendarEventNotes">Notes (optional)</label>
+    <textarea id="calendarEventNotes" rows="3" maxlength="5000"></textarea>
+    <div class="calendar-editor-actions">
+      <button type="submit">Save event</button>
+      <button type="button" id="calendarCancelEvent">Cancel</button>
+      <button type="button" id="calendarDeleteEvent" class="calendar-danger" hidden>Delete event</button>
+    </div>
+    <p id="calendarEventError" role="status"></p>
+  </form>
+
+  <form id="calendarPlanForm" class="calendar-editor" hidden>
+    <h3>Plan a task</h3>
+    <label for="calendarTaskChoice">Task</label>
+    <select id="calendarTaskChoice" required></select>
+    <label for="calendarTaskDate">Planned date</label>
+    <input type="date" id="calendarTaskDate" required />
+    <div class="calendar-editor-actions">
+      <button type="submit">Save planned date</button>
+      <button type="button" id="calendarClearPlan">Remove planned date</button>
+      <button type="button" id="calendarCancelPlan">Cancel</button>
+    </div>
+    <p id="calendarPlanError" role="status"></p>
+  </form>
+
+  <section class="calendar-agenda">
+    <h3 id="calendarAgendaTitle"></h3>
+    <div id="calendarAgendaList"></div>
+  </section>
+</section>
+
     <div id="topicPage" style="display: none">
       <button type="button" id="backBtn">← Back</button>
       <button type="button" id="openCurrentTaskPanelBtn">✓ Task Panel</button>
@@ -412,6 +506,6 @@
       <!-- canvasWorkspace -->
     </div>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="script.js?v=185"></script>
+    <script src="script.js?v=187"></script>
   </body>
 </html>

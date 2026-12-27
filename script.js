@@ -7370,7 +7370,8 @@ document.addEventListener("keydown", function (event) {
   // Task editing must never trigger the canvas Delete/Backspace shortcuts.
   if (textEditor ||
       document.getElementById("taskPanelPage")?.style.display === "block" ||
-      document.getElementById("taskLibraryPage")?.style.display === "block") {
+      document.getElementById("taskLibraryPage")?.style.display === "block" ||
+      document.getElementById("calendarPage")?.style.display === "block") {
     return;
   }
 
@@ -8283,7 +8284,7 @@ function applyCloudData(cloudData) {
     displayTopics();
 
     if (taskLibraryPage.style.display === "block" ||
-        taskPanelPage.style.display === "block") {
+        taskPanelPage.style.display === "block" || isCalendarOpen()) {
       if (taskCloud.ready) refreshTaskCloudView();
     } else if (currentTopic) {
       openTopic(currentTopic);
@@ -10556,13 +10557,144 @@ const taskPanelTitle =
   document.getElementById("taskPanelTitle");
 
 const GENERAL_INBOX = "__general_task_inbox_v1__";
-function taskPanelTopics() { return [GENERAL_INBOX, ...topics.filter(t => t !== GENERAL_INBOX)]; }
-function taskPanelLabel(topic) { return topic === GENERAL_INBOX ? "General Task Inbox" : topic; }
+const TASK_CATEGORY_REGISTRY = "__standalone_task_categories_v1__";
+const TASK_CATEGORY_PREFIX = "__task_category_v1__:";
+
+function isTaskCategoryKey(key) {
+  return typeof key === "string" &&
+    /^__task_category_v1__:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key);
+}
+
+function taskCategoryEntries(data = topicTasks) {
+  const registry = data[TASK_CATEGORY_REGISTRY];
+  if (!registry || typeof registry !== "object" || Array.isArray(registry)) return [];
+  return Object.entries(registry).filter(([key, name]) =>
+    isTaskCategoryKey(key) && typeof name === "string" && name.trim()
+  );
+}
+
+function standaloneTaskPanels() {
+  return [GENERAL_INBOX, ...taskCategoryEntries().map(([key]) => key)];
+}
+
+function linkedTaskPanels() {
+  return topics.filter(t => t !== GENERAL_INBOX && t !== TASK_CATEGORY_REGISTRY &&
+    t !== CALENDAR_EVENT_REGISTRY && !isTaskCategoryKey(t));
+}
+
+function taskPanelTopics() {
+  return [...standaloneTaskPanels(), ...linkedTaskPanels()];
+}
+
+function taskPanelLabel(topic) {
+  if (topic === GENERAL_INBOX) return "General Task Inbox";
+  return taskCategoryEntries().find(([key]) => key === topic)?.[1] || topic;
+}
+
+function isStandaloneTaskPanel(topic) {
+  return topic === GENERAL_INBOX || isTaskCategoryKey(topic);
+}
+
+function taskPanelIcon(topic) {
+  return topic === GENERAL_INBOX ? "📥 " : isTaskCategoryKey(topic) ? "📂 " : "✓ ";
+}
+
+function appendTaskDestinationGroup(select, label, panels, excluded) {
+  const choices = panels.filter(key => key !== excluded);
+  if (!choices.length) return;
+  const group = document.createElement("optgroup");
+  group.label = label;
+  choices.forEach(key => group.appendChild(new Option(taskPanelLabel(key), key)));
+  select.appendChild(group);
+}
+
+function taskCategoryName(raw, excluded) {
+  if (raw === null) return null;
+  const name = raw.trim();
+  if (!name || name.length > 60) {
+    alert("Enter a category name between 1 and 60 characters.");
+    return null;
+  }
+  const lower = name.toLowerCase();
+  if (lower === "general task inbox" ||
+      taskCategoryEntries().some(([key, value]) => key !== excluded && value.trim().toLowerCase() === lower)) {
+    alert("A standalone category with that name already exists.");
+    return null;
+  }
+  return name;
+}
+
+function taskCategoryRegistry() {
+  const registry = topicTasks[TASK_CATEGORY_REGISTRY];
+  if (registry === undefined) {
+    topicTasks[TASK_CATEGORY_REGISTRY] = Object.create(null);
+  } else if (!registry || typeof registry !== "object" || Array.isArray(registry)) {
+    alert("The saved category list could not be read. No changes were made.");
+    return null;
+  }
+  return topicTasks[TASK_CATEGORY_REGISTRY];
+}
+
+function createStandaloneTaskCategory() {
+  if (!taskCloud.ready || taskAuthChanging) return;
+  const name = taskCategoryName(prompt("New standalone task category name:"));
+  if (name === null) return;
+  const registry = taskCategoryRegistry();
+  if (!registry) return;
+  const key = TASK_CATEGORY_PREFIX + crypto.randomUUID();
+  registry[key] = name;
+  topicTasks[key] = [];
+  saveTopicTasks();
+  openTaskPanel(key);
+}
+
+function renameStandaloneTaskCategory() {
+  const key = currentTaskTopic;
+  if (!taskCloud.ready || taskAuthChanging || !taskCategoryEntries().some(([id]) => id === key)) return;
+  const name = taskCategoryName(prompt("Rename category:", taskPanelLabel(key)), key);
+  if (name === null) return;
+  taskCategoryRegistry()[key] = name;
+  saveTopicTasks();
+  updateTaskPanelHeading(key);
+}
+
+function deleteStandaloneTaskCategory() {
+  const key = currentTaskTopic;
+  if (!taskCloud.ready || taskAuthChanging || !taskCategoryEntries().some(([id]) => id === key)) return;
+  if (topicTasks[key] !== undefined && (!Array.isArray(topicTasks[key]) || topicTasks[key].length)) {
+    alert("Move or delete the tasks in this category first. Categories containing tasks cannot be deleted.");
+    return;
+  }
+  if (!confirm("Delete the empty category “" + taskPanelLabel(key) + "”?")) return;
+  delete taskCategoryRegistry()[key];
+  delete topicTasks[key];
+  currentTaskTopic = null;
+  saveTopicTasks();
+  showTaskLibrary();
+}
+
+function updateTaskPanelHeading(topic) {
+  taskPanelTitle.textContent = taskPanelIcon(topic) + taskPanelLabel(topic);
+  taskPanelTitle.dataset.kind = isStandaloneTaskPanel(topic) ? "standalone" : "mindmap";
+  document.getElementById("taskOpenMindMapBtn").style.display = isStandaloneTaskPanel(topic) ? "none" : "";
+  document.getElementById("taskCategoryActions").hidden = !isTaskCategoryKey(topic);
+}
+
+function drawTaskPanelCard(topic, target) {
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = "task-topic-card" + (isStandaloneTaskPanel(topic) ? " task-category-card" : "");
+  if (topic === GENERAL_INBOX) card.classList.add("task-inbox-card");
+  card.textContent = taskPanelIcon(topic) + taskPanelLabel(topic);
+  card.addEventListener("click", () => openTaskPanel(topic));
+  target.appendChild(card);
+}
 let currentTaskTopic = null;
 
 function hideTaskPages() {
   taskLibraryPage.style.display = "none";
   taskPanelPage.style.display = "none";
+  hideCalendarPage();
 }
 
 function showTaskLibrary() {
@@ -10576,27 +10708,17 @@ function showTaskLibrary() {
   topicList.style.display = "none";
   libraryToolbar.style.display = "none";
 
+  hideCalendarPage();
   taskPanelPage.style.display = "none";
   taskLibraryPage.style.display = "block";
 
   taskPanelList.innerHTML = "";
+  const categoryList = document.getElementById("standaloneCategoryList");
+  categoryList.innerHTML = "";
   renderAllTasksDashboard();
-  taskPanelTopics().forEach(function (topic) {
-    const card = document.createElement("button");
-
-    card.type = "button";
-    card.className = "task-topic-card";
-
-    card.textContent = (topic === GENERAL_INBOX ? "📥 " : "✓ ") + taskPanelLabel(topic);
-
-    card.addEventListener("click", function () {
-      openTaskPanel(topic);
-    });
-
-    taskPanelList.appendChild(card);
-  });
-
-
+  standaloneTaskPanels().forEach(topic => drawTaskPanelCard(topic, categoryList));
+  linkedTaskPanels().forEach(topic => drawTaskPanelCard(topic, taskPanelList));
+  if (!linkedTaskPanels().length) taskPanelList.textContent = "No mind maps created yet.";
 
   window.scrollTo(0, 0);
 }
@@ -10618,11 +10740,11 @@ function openTaskPanel(topic) {
   topicList.style.display = "none";
   libraryToolbar.style.display = "none";
 
+  hideCalendarPage();
   taskLibraryPage.style.display = "none";
   taskPanelPage.style.display = "block";
 
-  taskPanelTitle.textContent = taskPanelLabel(topic);
-  document.getElementById("taskOpenMindMapBtn").style.display = topic === GENERAL_INBOX ? "none" : "";
+  updateTaskPanelHeading(topic);
   resetTaskView();
   renderTaskItems();
 
@@ -10632,6 +10754,9 @@ function openTaskPanel(topic) {
 document
   .getElementById("openTaskLibraryBtn")
   .addEventListener("click", showTaskLibrary);
+document.getElementById("addTaskCategoryBtn").addEventListener("click", createStandaloneTaskCategory);
+document.getElementById("renameTaskCategoryBtn").addEventListener("click", renameStandaloneTaskCategory);
+document.getElementById("deleteTaskCategoryBtn").addEventListener("click", deleteStandaloneTaskCategory);
 
 document
   .getElementById("openCurrentTaskPanelBtn")
@@ -10663,7 +10788,7 @@ document
   .addEventListener("click", function () {
     if (
       currentTaskTopic &&
-      topics.includes(currentTaskTopic)
+      linkedTaskPanels().includes(currentTaskTopic)
     ) {
       hideTaskPages();
 
@@ -10693,6 +10818,8 @@ const taskPriorityInput =
 
 const taskDueDateInput =
   document.getElementById("taskDueDateInput");
+const taskPlannedDateInput =
+  document.getElementById("taskPlannedDateInput");
 
 const taskNotesInput =
   document.getElementById("taskNotesInput");
@@ -10735,6 +10862,7 @@ taskCreateForm.addEventListener("submit", function (event) {
     name: name,
     priority: taskPriorityInput.value,
     dueDate: taskDueDateInput.value,
+    plannedDate: taskPlannedDateInput.value,
     notes: taskNotesInput.value.trim(),
     createdAt: new Date().toISOString(),
     completed: false,
@@ -10843,6 +10971,12 @@ function renderTaskItems() {
       details.appendChild(date);
     }
 
+    if (calendarParseDate(task.plannedDate)) {
+      const date = document.createElement("div");
+      date.className = "task-planned-date";
+      date.textContent = "Planned: " + calendarDateText(task.plannedDate,{day:"numeric",month:"short",year:"numeric"});
+      details.appendChild(date);
+    }
     details.appendChild(renderInlineTaskNotes(task));
        details.appendChild(renderSubtasks(task));
 
@@ -10890,9 +11024,8 @@ function renderTaskItems() {
     const moveSelect = document.createElement("select");
     moveSelect.setAttribute("aria-label", "Move task to another panel");
     moveSelect.appendChild(new Option("Move to…", ""));
-    taskPanelTopics().filter(t => t !== currentTaskTopic).forEach(t => {
-      moveSelect.appendChild(new Option(taskPanelLabel(t), t));
-    });
+    appendTaskDestinationGroup(moveSelect, "Standalone categories", standaloneTaskPanels(), currentTaskTopic);
+    appendTaskDestinationGroup(moveSelect, "Mind-map task panels", linkedTaskPanels(), currentTaskTopic);
     moveSelect.addEventListener("change", function () {
       const destination = moveSelect.value;
       if (!destination || !taskPanelTopics().includes(destination) || destination === currentTaskTopic) return;
@@ -10906,7 +11039,19 @@ function renderTaskItems() {
       saveTopicTasks();
       renderTaskItems();
     });
+    const planBtn = document.createElement("button");
+    planBtn.type = "button";
+    planBtn.textContent = "Plan";
+    planBtn.addEventListener("click",()=>{
+      const topic=currentTaskTopic;
+      if (showCalendar()) {
+        const planned=calendarParseDate(task.plannedDate)?task.plannedDate:calendarDateKey(new Date());
+        setCalendarDate(planned);
+        showCalendarPlanForm(topic,task.id,planned);
+      }
+    });
     actions.appendChild(moveSelect);
+    actions.appendChild(planBtn);
     actions.appendChild(editBtn);
     actions.appendChild(deleteBtn);
 
@@ -12598,6 +12743,12 @@ function renderDashboardTask(entry) {
 
   metadata.appendChild(date);
   metadata.appendChild(createTaskAddedLabel(task));
+  if (calendarParseDate(task.plannedDate)) {
+    const planned = document.createElement("span");
+    planned.className = "task-planned-date";
+    planned.textContent = "Planned: " + calendarDateText(task.plannedDate,{day:"numeric",month:"short",year:"numeric"});
+    metadata.appendChild(planned);
+  }
 
   row.appendChild(metadata);
 
@@ -12720,7 +12871,7 @@ function renderDashboardTask(entry) {
 
   navigation.appendChild(openButton);
 
-  if (entry.topic !== GENERAL_INBOX) navigation.appendChild(mindMapButton);
+  if (!isStandaloneTaskPanel(entry.topic)) navigation.appendChild(mindMapButton);
 
   row.appendChild(navigation);
   row.appendChild(openButton);
@@ -12799,7 +12950,7 @@ function renderAllTasksDashboard() {
 
   dashboardResultsText.textContent =
     filtered.length + " tasks across " +
-    groups.size + " topics";
+    groups.size + " task panels";
 
   /* EMPTY RESULTS */
 
@@ -12829,10 +12980,10 @@ function renderAllTasksDashboard() {
 
     heading.type = "button";
 
-    heading.className = "dashboard-topic-heading";
+    heading.className = "dashboard-topic-heading" + (isStandaloneTaskPanel(topic) ? " dashboard-category-heading" : "");
 
     heading.textContent =
-      (topic === GENERAL_INBOX ? "📥 " : "📁 ") + taskPanelLabel(topic) +
+      taskPanelIcon(topic) + taskPanelLabel(topic) +
       " (" + items.length + ") →";
 
     heading.addEventListener("click", function () {
@@ -13230,6 +13381,408 @@ function newTaskCloudState() {
   };
 }
 
+/* ========================================
+   INDEPENDENT CALENDAR
+======================================== */
+const CALENDAR_EVENT_REGISTRY = "__calendar_events_v1__";
+const calendarPage = document.getElementById("calendarPage");
+const cal = id => document.getElementById(id);
+let calendarView = "month";
+let calendarSelectedDate = calendarDateKey(new Date());
+let calendarEditingEvent = null;
+let calendarEventOriginal = null;
+let calendarPlanOriginal = null;
+
+function calendarDateKey(date) {
+  return [date.getFullYear(), String(date.getMonth()+1).padStart(2,"0"),
+    String(date.getDate()).padStart(2,"0")].join("-");
+}
+function calendarParseDate(key) {
+  if (typeof key !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(key)) return null;
+  const [year,month,day] = key.split("-").map(Number);
+  if (year < 1900 || year > 2199) return null;
+  // Local noon avoids DST and UTC date shifts.
+  const date = new Date(year, month-1, day, 12);
+  return calendarDateKey(date) === key ? date : null;
+}
+function calendarAddDays(date, days) {
+  const copy = new Date(date);
+  copy.setDate(copy.getDate()+days);
+  return copy;
+}
+function calendarWeekStart(date) {
+  return calendarAddDays(date, -((date.getDay()+6)%7));
+}
+function calendarDateText(key, options = {weekday:"long", day:"numeric", month:"long", year:"numeric"}) {
+  const date = calendarParseDate(key);
+  return date ? date.toLocaleDateString("en-GB",options) : "";
+}
+function calendarMonthAnchor(date, delta) {
+  const target = new Date(date.getFullYear(),date.getMonth()+delta,1,12);
+  const last = new Date(target.getFullYear(),target.getMonth()+1,0,12).getDate();
+  target.setDate(Math.min(date.getDate(),last));
+  return target;
+}
+function isCalendarOpen() { return calendarPage.style.display === "block"; }
+
+function calendarRegistry(data = topicTasks) {
+  const registry = data[CALENDAR_EVENT_REGISTRY];
+  return registry && typeof registry === "object" && !Array.isArray(registry) ? registry : null;
+}
+function ensureCalendarRegistry() {
+  if (topicTasks[CALENDAR_EVENT_REGISTRY] === undefined) {
+    topicTasks[CALENDAR_EVENT_REGISTRY] = Object.create(null);
+  }
+  return calendarRegistry();
+}
+function calendarEventRecords(data = topicTasks) {
+  return Object.entries(calendarRegistry(data) || {}).filter(([id,event]) =>
+    event && typeof event === "object" && event.id === id &&
+    typeof event.title === "string" && event.title.trim() && calendarParseDate(event.date));
+}
+function calendarValidTime(value) {
+  return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+function collectCalendarEntries(showCompleted = false) {
+  const byDate = new Map();
+  function add(entry) {
+    if (!calendarParseDate(entry.date)) return;
+    if (!byDate.has(entry.date)) byDate.set(entry.date,[]);
+    byDate.get(entry.date).push(entry);
+  }
+  for (const [id,event] of calendarEventRecords()) {
+    add({kind:"event", date:event.date, title:event.title, id,
+      time:calendarValidTime(event.start) ? event.start : "", event});
+  }
+  for (const {topic,task} of getAllDashboardTasks()) {
+    if (!task || (!showCompleted && task.completed)) continue;
+    const due = calendarParseDate(task.dueDate) ? task.dueDate : "";
+    const planned = calendarParseDate(task.plannedDate) ? task.plannedDate : "";
+    if (planned) add({kind:planned===due?"both":"planned",date:planned,title:task.name,topic,task,time:""});
+    if (due && due!==planned) add({kind:"due",date:due,title:task.name,topic,task,time:""});
+  }
+  for (const entries of byDate.values()) entries.sort((a,b) =>
+    (a.time || "00:00").localeCompare(b.time || "00:00") ||
+    String(a.title).localeCompare(String(b.title)));
+  return byDate;
+}
+
+function calendarLabel(entry) {
+  if (entry.kind==="event") return entry.time || "All day";
+  if (entry.kind==="both") return "Planned · Due";
+  return entry.kind==="planned" ? "Planned" : "Due";
+}
+function calendarKindClass(entry) { return entry.kind==="both" ? "calendar-due" : "calendar-"+entry.kind; }
+
+function closeCalendarForms() {
+  cal("calendarEventForm").hidden = true;
+  cal("calendarPlanForm").hidden = true;
+  cal("calendarEventForm").reset();
+  cal("calendarPlanForm").reset();
+  cal("calendarEventError").textContent = "";
+  cal("calendarPlanError").textContent = "";
+  calendarEditingEvent = null;
+  calendarEventOriginal = null;
+  calendarPlanOriginal = null;
+}
+function hideCalendarPage() {
+  if (isCalendarOpen()) {
+    calendarPage.style.display = "none";
+    cal("libraryTopicsHeading").style.display = "";
+    closeCalendarForms();
+  }
+}
+function showCalendar() {
+  if (!taskCloud.ready || taskAuthChanging) {
+    alert("Sign in and wait for your cloud tasks to load.");
+    syncTasksWithCloud();
+    return false;
+  }
+  if (!isCalendarOpen()) {
+    hideTaskPages();
+    topicPage.style.display = "none";
+    topicList.style.display = "none";
+    libraryToolbar.style.display = "none";
+    cal("libraryTopicsHeading").style.display = "none";
+    calendarPage.style.display = "block";
+    window.scrollTo(0,0);
+    void syncTasksWithCloud();
+  }
+  renderCalendar();
+  return true;
+}
+
+function setCalendarDate(key) {
+  if (!calendarParseDate(key)) return;
+  calendarSelectedDate = key;
+  renderCalendar();
+}
+function changeCalendarPeriod(direction) {
+  const date = calendarParseDate(calendarSelectedDate) || new Date();
+  const next = calendarView==="month" ? calendarMonthAnchor(date,direction) :
+    calendarAddDays(date,direction*(calendarView==="week"?7:30));
+  setCalendarDate(calendarDateKey(next));
+}
+function calendarButton(label, action, className) {
+  const btn = document.createElement("button");
+  btn.type = "button"; btn.textContent = label;
+  if (className) btn.className = className;
+  btn.addEventListener("click",action);
+  return btn;
+}
+function calendarDayCell(date, entries, currentMonth) {
+  const key = calendarDateKey(date);
+  const day = calendarButton("", () => setCalendarDate(key), "calendar-day");
+  day.setAttribute("aria-label", calendarDateText(key) + ", " + entries.length + " items");
+  day.setAttribute("aria-pressed",String(key===calendarSelectedDate));
+  if (key===calendarDateKey(new Date())) day.classList.add("calendar-day-today");
+  if (calendarView==="month" && date.getMonth()!==currentMonth) day.classList.add("calendar-day-outside");
+  const number = document.createElement("span");
+  number.className = "calendar-day-number";
+  number.textContent = date.getDate();
+  day.appendChild(number);
+  for (const item of entries.slice(0,calendarView==="week"?6:3)) {
+    const strip = document.createElement("span");
+    strip.className = "calendar-day-item "+calendarKindClass(item);
+    strip.textContent = (item.time ? item.time+" " : "")+item.title;
+    if (item.task?.completed) strip.classList.add("calendar-completed");
+    day.appendChild(strip);
+  }
+  const max = calendarView==="week"?6:3;
+  if (entries.length>max) {
+    const more = document.createElement("span");
+    more.className = "calendar-day-more";
+    more.textContent = "+"+(entries.length-max)+" more";
+    day.appendChild(more);
+  }
+  return day;
+}
+function renderCalendar() {
+  if (!isCalendarOpen()) return;
+  const selected = calendarParseDate(calendarSelectedDate) || new Date();
+  calendarSelectedDate = calendarDateKey(selected);
+  cal("calendarJumpDate").value = calendarSelectedDate;
+  document.querySelectorAll("[data-calendar-view]").forEach(btn =>
+    btn.setAttribute("aria-pressed",String(btn.dataset.calendarView===calendarView)));
+  const entries = collectCalendarEntries(cal("calendarShowCompleted").checked);
+  const grid = cal("calendarGrid");
+  grid.replaceChildren();
+  grid.hidden = calendarView==="agenda";
+  grid.classList.toggle("calendar-week-grid",calendarView==="week");
+  let days = [];
+  if (calendarView==="month") {
+    const first = new Date(selected.getFullYear(),selected.getMonth(),1,12);
+    const start = calendarWeekStart(first);
+    const last = new Date(selected.getFullYear(),selected.getMonth()+1,0,12);
+    const count = Math.ceil((((first.getDay()+6)%7)+last.getDate())/7)*7;
+    days = Array.from({length:count},(_,i)=>calendarAddDays(start,i));
+    cal("calendarPeriodTitle").textContent = selected.toLocaleDateString("en-GB",{month:"long",year:"numeric"});
+  } else if (calendarView==="week") {
+    const start = calendarWeekStart(selected);
+    days = Array.from({length:7},(_,i)=>calendarAddDays(start,i));
+    cal("calendarPeriodTitle").textContent = calendarDateText(calendarDateKey(start),{day:"numeric",month:"short"})+
+      " – "+calendarDateText(calendarDateKey(days[6]),{day:"numeric",month:"short",year:"numeric"});
+  } else {
+    const end = calendarAddDays(selected,29);
+    cal("calendarPeriodTitle").textContent = calendarDateText(calendarSelectedDate,{day:"numeric",month:"short"})+
+      " – "+calendarDateText(calendarDateKey(end),{day:"numeric",month:"short",year:"numeric"});
+  }
+  if (calendarView!=="agenda") {
+    for (const name of ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]) {
+      const heading = document.createElement("div");
+      heading.className = "calendar-weekday"; heading.textContent=name;
+      grid.appendChild(heading);
+    }
+    for (const day of days) grid.appendChild(calendarDayCell(day,entries.get(calendarDateKey(day))||[],selected.getMonth()));
+  }
+  renderCalendarAgenda(entries);
+}
+function renderCalendarAgenda(entries) {
+  const list = cal("calendarAgendaList");
+  list.replaceChildren();
+  const end = calendarDateKey(calendarAddDays(calendarParseDate(calendarSelectedDate),29));
+  const keys = calendarView==="agenda"
+    ? [...entries.keys()].filter(key=>key>=calendarSelectedDate && key<=end).sort()
+    : [calendarSelectedDate];
+  cal("calendarAgendaTitle").textContent = calendarView==="agenda" ? "Next 30 days" : calendarDateText(calendarSelectedDate);
+  let count=0;
+  for (const key of keys) {
+    const items=entries.get(key)||[];
+    if (!items.length) continue;
+    if (calendarView==="agenda") {
+      const heading=document.createElement("h4");
+      heading.textContent=calendarDateText(key); list.appendChild(heading);
+    }
+    for (const item of items) {
+      list.appendChild(calendarAgendaItem(item)); count++;
+    }
+  }
+  if (!count) {
+    const empty=document.createElement("p");
+    empty.className="calendar-empty";
+    empty.textContent="No events or scheduled tasks.";
+    list.appendChild(empty);
+  }
+}
+function calendarAgendaItem(item) {
+  const row=document.createElement("div");
+  row.className="calendar-agenda-item "+calendarKindClass(item);
+  const details=document.createElement("div");
+  details.className="calendar-agenda-details";
+  const title=document.createElement("strong");
+  title.textContent=item.title;
+  if (item.task?.completed) title.classList.add("calendar-completed");
+  const meta=document.createElement("div");
+  meta.className="calendar-agenda-meta";
+  meta.textContent=item.kind==="event"
+    ? calendarLabel(item)+(item.event.end && calendarValidTime(item.event.end)?" – "+item.event.end:"")
+    : calendarLabel(item)+" · "+taskPanelLabel(item.topic)+(item.task.completed?" · Completed":"");
+  details.append(title,meta);
+  if (item.kind==="event" && item.event.notes) {
+    const notes=document.createElement("p");
+    notes.className="calendar-event-notes"; notes.textContent=item.event.notes; details.appendChild(notes);
+  }
+  const actions=document.createElement("div");
+  actions.className="calendar-agenda-actions";
+  if (item.kind==="event") actions.appendChild(calendarButton("Edit",()=>showCalendarEventForm(item.id)));
+  else {
+    actions.appendChild(calendarButton("Open task",()=>openCalendarTask(item.topic,item.task.id)));
+    actions.appendChild(calendarButton("Plan",()=>showCalendarPlanForm(item.topic,item.task.id,item.date)));
+  }
+  row.append(details,actions); return row;
+}
+function openCalendarTask(topic,id) {
+  openTaskPanel(topic);
+  requestAnimationFrame(()=>{
+    const row=[...taskItemsList.querySelectorAll(".task-item")].find(item=>item.dataset.taskId===String(id));
+    if (row) {
+      row.scrollIntoView({behavior:"smooth",block:"start"});
+      row.classList.add("dashboard-task-highlight");
+      setTimeout(()=>row.classList.remove("dashboard-task-highlight"),2500);
+    }
+  });
+}
+function calendarReady() { return taskCloud.ready && !taskAuthChanging; }
+function showCalendarEventForm(id = null) {
+  if (!calendarReady()) return;
+  closeCalendarForms();
+  const event=id ? calendarRegistry()?.[id] : null;
+  if (id && !event) { renderCalendar(); return; }
+  calendarEditingEvent=id;
+  calendarEventOriginal=event ? JSON.stringify(event) : null;
+  cal("calendarEventFormTitle").textContent=event?"Edit event":"New event";
+  cal("calendarEventTitle").value=event?.title||"";
+  cal("calendarEventDate").value=event?.date||calendarSelectedDate;
+  cal("calendarEventStart").value=event?.start||"";
+  cal("calendarEventEnd").value=event?.end||"";
+  cal("calendarEventNotes").value=event?.notes||"";
+  cal("calendarDeleteEvent").hidden=!event;
+  cal("calendarEventForm").hidden=false;
+  cal("calendarEventForm").scrollIntoView({behavior:"smooth",block:"nearest"});
+  cal("calendarEventTitle").focus({preventScroll:true});
+}
+function calendarCurrentEventUnchanged() {
+  return !calendarEditingEvent || JSON.stringify(calendarRegistry()?.[calendarEditingEvent])===calendarEventOriginal;
+}
+cal("calendarEventForm").addEventListener("submit",event=>{
+  event.preventDefault();
+  if (!calendarReady()) return;
+  const error=cal("calendarEventError");
+  const title=cal("calendarEventTitle").value.trim(), date=cal("calendarEventDate").value;
+  const start=cal("calendarEventStart").value, end=cal("calendarEventEnd").value;
+  if (!title || !calendarParseDate(date)) { error.textContent="Enter a name and valid date."; return; }
+  if ((start && !calendarValidTime(start)) || (end && (!start || !calendarValidTime(end) || end<=start))) {
+    error.textContent="An end time must be later than the start time."; return;
+  }
+  if (!calendarCurrentEventUnchanged()) { error.textContent="This event changed on another device. Cancel and reopen it."; return; }
+  const registry=ensureCalendarRegistry();
+  if (!registry) { error.textContent="Calendar data could not be read. No changes were made."; return; }
+  const id=calendarEditingEvent||crypto.randomUUID();
+  registry[id]={id,title,date,start,end,notes:cal("calendarEventNotes").value.trim(),
+    createdAt:registry[id]?.createdAt||new Date().toISOString()};
+  saveTopicTasks();
+  closeCalendarForms(); setCalendarDate(date);
+});
+cal("calendarDeleteEvent").addEventListener("click",()=>{
+  if (!calendarReady() || !calendarEditingEvent) return;
+  if (!calendarCurrentEventUnchanged()) { cal("calendarEventError").textContent="This event changed elsewhere. Reopen it first."; return; }
+  if (!confirm("Delete this calendar event?")) return;
+  delete calendarRegistry()[calendarEditingEvent]; saveTopicTasks();
+  closeCalendarForms(); renderCalendar();
+});
+function resolveCalendarTask(value) {
+  try {
+    const [topic,id]=JSON.parse(value);
+    if (!taskPanelTopics().includes(topic)) return null;
+    const task=(Array.isArray(topicTasks[topic])?topicTasks[topic]:[]).find(item=>String(item.id)===String(id));
+    return task?{topic,task}:null;
+  } catch { return null; }
+}
+function showCalendarPlanForm(topic=null,id=null,date=calendarSelectedDate) {
+  if (!calendarReady()) return;
+  closeCalendarForms();
+  const select=cal("calendarTaskChoice");
+  select.replaceChildren(new Option("Choose a task…",""));
+  const chosen=topic&&id!==null?JSON.stringify([topic,String(id)]):"";
+  for (const item of getAllDashboardTasks()) {
+    const value=JSON.stringify([item.topic,String(item.task.id)]);
+    if (!item.task.completed || value===chosen)
+      select.appendChild(new Option(taskPanelLabel(item.topic)+" — "+item.task.name,value));
+  }
+  select.value=chosen;
+  cal("calendarTaskDate").value=calendarParseDate(date)?date:calendarSelectedDate;
+  const resolved=resolveCalendarTask(select.value);
+  calendarPlanOriginal=resolved?{value:select.value,planned:resolved.task.plannedDate||""}:null;
+  cal("calendarClearPlan").hidden=!resolved?.task.plannedDate;
+  cal("calendarPlanForm").hidden=false;
+  cal("calendarPlanForm").scrollIntoView({behavior:"smooth",block:"nearest"});
+}
+cal("calendarTaskChoice").addEventListener("change",()=>{
+  const value=cal("calendarTaskChoice").value;
+  const resolved=resolveCalendarTask(value);
+  calendarPlanOriginal=resolved?{value,planned:resolved.task.plannedDate||""}:null;
+  cal("calendarClearPlan").hidden=!resolved?.task.plannedDate;
+});
+function saveCalendarPlan(clear=false) {
+  if (!calendarReady()) return;
+  const value=cal("calendarTaskChoice").value;
+  const resolved=resolveCalendarTask(value);
+  const date=cal("calendarTaskDate").value;
+  if (!resolved) { cal("calendarPlanError").textContent="Choose an existing task."; return; }
+  if (!clear && !calendarParseDate(date)) { cal("calendarPlanError").textContent="Choose a valid planned date."; return; }
+  if (!calendarPlanOriginal || calendarPlanOriginal.value!==value ||
+      calendarPlanOriginal.planned!==(resolved.task.plannedDate||"")) {
+    cal("calendarPlanError").textContent="The planned date changed elsewhere. Reopen the task."; return;
+  }
+  if (clear) delete resolved.task.plannedDate;
+  else resolved.task.plannedDate=date;
+  saveTopicTasks();
+  closeCalendarForms();
+  if (clear) renderCalendar(); else setCalendarDate(date);
+}
+cal("calendarPlanForm").addEventListener("submit",event=>{event.preventDefault();saveCalendarPlan();});
+cal("calendarClearPlan").addEventListener("click",()=>saveCalendarPlan(true));
+cal("calendarCancelPlan").addEventListener("click",closeCalendarForms);
+cal("calendarCancelEvent").addEventListener("click",closeCalendarForms);
+cal("calendarNewEvent").addEventListener("click",()=>showCalendarEventForm());
+cal("calendarPlanTask").addEventListener("click",()=>showCalendarPlanForm());
+cal("calendarPrev").addEventListener("click",()=>changeCalendarPeriod(-1));
+cal("calendarNext").addEventListener("click",()=>changeCalendarPeriod(1));
+cal("calendarToday").addEventListener("click",()=>setCalendarDate(calendarDateKey(new Date())));
+cal("calendarSync").addEventListener("click",()=>void syncTasksWithCloud());
+cal("calendarJumpDate").addEventListener("change",()=>setCalendarDate(cal("calendarJumpDate").value));
+cal("calendarShowCompleted").addEventListener("change",renderCalendar);
+document.querySelectorAll("[data-calendar-view]").forEach(btn=>btn.addEventListener("click",()=>{
+  calendarView=btn.dataset.calendarView; renderCalendar();
+}));
+cal("openCalendarBtn").addEventListener("click",showCalendar);
+cal("taskLibraryCalendarBtn").addEventListener("click",showCalendar);
+cal("taskPanelCalendarBtn").addEventListener("click",showCalendar);
+cal("calendarLibraryBack").addEventListener("click",()=>{
+  hideTaskPages(); libraryToolbar.style.display="flex"; topicList.style.display="block"; displayTopics();
+});
+cal("calendarTasksBack").addEventListener("click",showTaskLibrary);
+
 let taskCloud = newTaskCloudState();
 let taskAuthChanging = false;
 
@@ -13282,7 +13835,7 @@ function resetTaskCloudSession() {
   currentTaskTopic = null;
 
   if (taskLibraryPage.style.display === "block" ||
-      taskPanelPage.style.display === "block") {
+      taskPanelPage.style.display === "block" || isCalendarOpen()) {
     hideTaskPages();
     libraryToolbar.style.display = "flex";
     topicList.style.display = "block";
@@ -13292,19 +13845,29 @@ function resetTaskCloudSession() {
   dashboardTaskResults.innerHTML = "";
   dashboardSummaryTiles.innerHTML = "";
   taskPanelList.innerHTML = "";
+  document.getElementById("standaloneCategoryList").innerHTML = "";
   taskPanelTitle.textContent = "";
   taskCreateForm.reset();
   taskCreateDetails.open = false;
+  closeCalendarForms();
+  cal("calendarGrid").replaceChildren();
+  cal("calendarAgendaList").replaceChildren();
+  calendarSelectedDate=calendarDateKey(new Date());
+  calendarView="month";
+  cal("calendarShowCompleted").checked=false;
   setTaskSyncStatus("not loaded");
 }
 
 function refreshTaskCloudView() {
-  if (taskLibraryPage.style.display === "block") {
+  if (isCalendarOpen()) {
+    renderCalendar();
+  } else if (taskLibraryPage.style.display === "block") {
     const scroll = window.scrollY;
     showTaskLibrary();
     window.scrollTo(0, scroll);
   } else if (taskPanelPage.style.display === "block") {
     if (taskPanelTopics().includes(currentTaskTopic)) {
+      updateTaskPanelHeading(currentTaskTopic);
       renderTaskItems();
     } else {
       showTaskLibrary();
