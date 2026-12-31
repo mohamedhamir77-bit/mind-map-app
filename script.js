@@ -13391,6 +13391,9 @@ const CALENDAR_EVENT_REGISTRY = "__calendar_events_v1__";
 const CALENDAR_IMPORT_REGISTRY = "__calendar_imports_v1__";
 const CALENDAR_IMPORT_COLOURS=["#059669","#7c3aed","#d97706","#db2777","#0891b2","#475569"];
 let calendarImportEngine=null, calendarImportPromise=null, calendarImportLoading=false;
+const calendarSubscriptionChecks=new Map(),calendarSubscriptionPending=new Map();
+const CALENDAR_REFRESH_INTERVAL=30*60*1000;
+let calendarSubscriptionBatch=null;
 const calendarPage = document.getElementById("calendarPage");
 const cal = id => document.getElementById(id);
 let calendarView = "month";
@@ -13468,7 +13471,7 @@ function calendarApplyImportColour(element,item) {
 function calendarLoadImportEngine() {
   if(!calendarImportPromise) {
     // The parser is bundled locally; no calendar data goes to a third-party parser.
-    calendarImportPromise=import("./calendar-import.js?v=1").then(module=>{
+    calendarImportPromise=import("./calendar-import.js?v=2").then(module=>{
       calendarImportEngine=module;
       return module;
     }).catch(error=>{calendarImportPromise=null;throw error;});
@@ -13538,10 +13541,172 @@ async function calendarImportFile(file,name,replaceId=null) {
     if(session===taskCloud)calendarImportStatus(error.message||"Calendar import failed.");
   }
 }
+function calendarSubscriptionURL(raw) {
+  let url;
+  try{url=new URL(String(raw).trim().replace(/^webcal:/i,"https:"));}catch{throw Error("Enter a valid ICS calendar link.");}
+  const domain=/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+  if(url.protocol!=="https:"||url.username||url.password||url.port||!domain.test(url.hostname)||
+     /(?:^|\.)(?:localhost|local|internal|lan|home|test|invalid|onion|arpa)$/i.test(url.hostname))
+    throw Error("Only HTTPS calendar links on public domains are supported.");
+  url.hash="";
+  if(url.href.length>4096)throw Error("Calendar link is too long.");
+  return url.href;
+}
+function isCalendarSubscription(calendar) {
+  return calendar?.mode==="subscription"&&typeof calendar.url==="string";
+}
+async function calendarReadFeedResponse(response,limit) {
+  if(!response.ok)throw Error("Provider unavailable.");
+  if(Number(response.headers.get("content-length"))>limit)throw Error("Calendar file exceeds 512 KB.");
+  const reader=response.body?.getReader();
+  if(!reader)throw Error("Calendar feed was empty.");
+  const decoder=new TextDecoder();let size=0,text="";
+  try{
+    while(true){
+      const {value,done}=await reader.read();if(done)break;
+      size+=value.byteLength;if(size>limit)throw Error("Calendar file exceeds 512 KB.");
+      text+=decoder.decode(value,{stream:true});
+    }
+    return text+decoder.decode();
+  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+}
+async function calendarFetchSubscription(url,engine,session) {
+  if(session!==taskCloud||!calendarReady())throw Error("Calendar session changed.");
+  // Try a provider's browser-accessible feed without credentials or a referrer.
+  // For providers that prohibit CORS, use the authenticated restricted relay.
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),9000);
+  try{
+    const response=await fetch(url,{signal:controller.signal,credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer"});
+    const text=await calendarReadFeedResponse(response,engine.MAX_FILE_BYTES);
+    if(/^\s*(?:\uFEFF)?BEGIN:VCALENDAR/i.test(text))return text;
+  }catch(error){
+    if(error?.message==="Calendar file exceeds 512 KB.")throw error;
+  }finally{clearTimeout(timer);}
+  if(session!==taskCloud||!calendarReady())throw Error("Calendar session changed.");
+  const {data,error}=await supabaseClient.functions.invoke("calendar-feed",{body:{url}});
+  if(error){
+    let message="";
+    try{const body=await error.context?.json();if(typeof body?.error==="string")message=body.error;}catch{}
+    throw Error(message||"Calendar feed unavailable. Check the link and whether the calendar-feed function is deployed.");
+  }
+  if(typeof data?.ics!=="string")throw Error("Calendar relay returned no calendar data.");
+  if(engine.byteCount(data.ics)>engine.MAX_FILE_BYTES)throw Error("Calendar file exceeds 512 KB.");
+  return data.ics;
+}
+function calendarNormaliseFeed(text) {
+  return text.replace(/^\uFEFF/,"").replace(/\r\n/g,"\n").trim();
+}
+function calendarCheckFeedCapacity(engine,ics,excludeId=null) {
+  const total=calendarImportRecords().filter(([id])=>id!==excludeId)
+    .reduce((sum,[,c])=>sum+engine.byteCount(c.ics),engine.byteCount(ics));
+  if(total>engine.MAX_TOTAL_BYTES)throw Error("Combined calendar files exceed 1 MB. Remove an old calendar or use smaller feeds.");
+}
+async function calendarAddSubscription(raw,name) {
+  if(!calendarReady())return;
+  const session=taskCloud;
+  try{
+    if(!navigator.onLine)throw Error("Connect to the internet to subscribe.");
+    const url=calendarSubscriptionURL(raw);
+    if(calendarImportRecords().some(([,c])=>isCalendarSubscription(c)&&c.url===url))throw Error("This calendar link is already subscribed.");
+    calendarImportStatus("Retrieving calendar…");
+    const engine=await calendarLoadImportEngine();
+    const ics=calendarNormaliseFeed(await calendarFetchSubscription(url,engine,session));
+    const info=engine.inspect(ics,{allowEmpty:true});
+    if(session!==taskCloud||!calendarReady())return;
+    const records=calendarImportRecords(),registry=calendarImportRegistry();
+    if(topicTasks[CALENDAR_IMPORT_REGISTRY]!==undefined&&!registry)throw Error("Imported calendar data could not be read.");
+    if(records.some(([,c])=>isCalendarSubscription(c)&&c.url===url))throw Error("This calendar link is already subscribed.");
+    if(info.count&&records.some(([,c])=>c.ics===ics))throw Error("This calendar is already imported. Remove the old file import before subscribing.");
+    const label=(name.trim()||info.name||new URL(url).hostname).slice(0,80);
+    if(records.some(([,c])=>c.name.toLowerCase()===label.toLowerCase()))throw Error("A calendar with that name already exists. Choose a different name.");
+    calendarCheckFeedCapacity(engine,ics);
+    const id=crypto.randomUUID(),now=new Date().toISOString();
+    if(!registry)topicTasks[CALENDAR_IMPORT_REGISTRY]=Object.create(null);
+    calendarImportRegistry()[id]={id,name:label,ics,mode:"subscription",url,enabled:true,
+      colour:CALENDAR_IMPORT_COLOURS[records.length%CALENDAR_IMPORT_COLOURS.length],importedAt:now,lastFetchedAt:now};
+    calendarSubscriptionChecks.set(id,Date.now());
+    saveTopicTasks();cal("calendarSubscriptionForm").reset();renderCalendar();
+    calendarImportStatus("Subscribed to "+label+" ("+info.count+" event records).");
+  }catch(error){
+    if(session===taskCloud)calendarImportStatus(error.message||"Calendar subscription failed.");
+  }
+}
+async function calendarRefreshSubscription(id,{automatic=false}={}) {
+  const original=calendarImportRegistry()?.[id];
+  if(!calendarReady()||!isCalendarSubscription(original))return {ok:false,skipped:true};
+  if(calendarSubscriptionPending.has(id))return {ok:false,skipped:true};
+  if(!navigator.onLine){if(!automatic)calendarImportStatus("Offline — existing events kept.");return {ok:false,skipped:true};}
+  const session=taskCloud, token={};
+  calendarSubscriptionPending.set(id,token);
+  calendarSubscriptionChecks.set(id,Date.now());
+  if(!automatic)calendarImportStatus("Refreshing "+original.name+"…");
+  try{
+    const url=calendarSubscriptionURL(original.url);
+    const engine=await calendarLoadImportEngine();
+    const ics=calendarNormaliseFeed(await calendarFetchSubscription(url,engine,session));
+    engine.inspect(ics,{allowEmpty:true});
+    if(session!==taskCloud||!calendarReady())return {ok:false,skipped:true};
+    const current=calendarImportRegistry()?.[id];
+    // Keep newer data; never restore a removed calendar or overwrite a snapshot
+    // changed on another device while this request was in flight.
+    if(!isCalendarSubscription(current)||current.url!==original.url||current.ics!==original.ics)
+      return {ok:false,skipped:true};
+    calendarCheckFeedCapacity(engine,ics,id);
+    const changed=current.ics!==ics;
+    if(changed){
+      current.ics=ics;current.lastFetchedAt=new Date().toISOString();
+      saveTopicTasks();renderCalendar();
+    }
+    if(!automatic)calendarImportStatus(current.name+(changed?" updated.":" is up to date."));
+    return {ok:true,changed};
+  }catch(error){
+    if(session===taskCloud){
+      const message=error.message||"Calendar refresh failed.";
+      if(!automatic)calendarImportStatus(message+" Existing events kept.");
+      return {ok:false,message};
+    }
+    return {ok:false,skipped:true};
+  }finally{
+    if(calendarSubscriptionPending.get(id)===token)calendarSubscriptionPending.delete(id);
+  }
+}
+async function calendarRefreshSubscriptions(automatic=false) {
+  if(calendarSubscriptionBatch||!calendarReady()||!navigator.onLine||!isCalendarOpen())return;
+  if(automatic&&(taskCloud.dirty||taskCloud.busy||document.visibilityState!=="visible"))return;
+  const session=taskCloud,token={};calendarSubscriptionBatch=token;
+  let updated=0,checked=0,failed=0,firstError="";
+  try{
+    const now=Date.now(),records=calendarImportRecords().filter(([id,c])=>isCalendarSubscription(c)&&
+      (!automatic||(c.enabled!==false&&now-Math.max(calendarSubscriptionChecks.get(id)||0,Date.parse(c.lastFetchedAt)||0)>=CALENDAR_REFRESH_INTERVAL)));
+    for(const [id] of records){
+      if(session!==taskCloud||!calendarReady()||!isCalendarOpen()||!navigator.onLine)break;
+      // Do not overwrite a still-pending local draft during background refresh.
+      if(automatic&&(taskCloud.dirty||taskCloud.busy))break;
+      const result=await calendarRefreshSubscription(id,{automatic});
+      if(result.ok){checked++;if(result.changed)updated++;}
+      else if(!result.skipped){failed++;firstError=firstError||result.message;}
+    }
+    if(session===taskCloud&&(!automatic||updated||failed))
+      calendarImportStatus("Calendars checked: "+checked+" · Updated: "+updated+
+        (failed?" · Failed: "+failed+". Existing events kept. "+firstError:"."));
+  }finally{if(calendarSubscriptionBatch===token)calendarSubscriptionBatch=null;}
+}
+cal("calendarSubscriptionForm").addEventListener("submit",async event=>{
+  event.preventDefault();
+  const button=cal("calendarSubscriptionAdd");if(button.disabled)return;
+  button.disabled=true;
+  try{await calendarAddSubscription(cal("calendarSubscriptionURL").value,cal("calendarSubscriptionName").value);}
+  finally{button.disabled=false;}
+});
+cal("calendarRefreshSubscriptions").addEventListener("click",()=>void calendarRefreshSubscriptions());
+setInterval(()=>void calendarRefreshSubscriptions(true),60000);
+
 function renderCalendarImports() {
   const list=cal("calendarImportList"), records=calendarImportRecords();
   list.replaceChildren();
-  cal("calendarImportCount").textContent=records.length?"("+records.length+" imported)":"";
+  const subscriptions=records.filter(([,c])=>isCalendarSubscription(c)).length;
+  cal("calendarImportCount").textContent=records.length?"("+records.length+" calendars)": "";
+  cal("calendarRefreshSubscriptions").hidden=!subscriptions;
   for(const [id,calendar] of records) {
     const row=document.createElement("div");row.className="calendar-import-row";
     const visible=document.createElement("input");visible.type="checkbox";visible.checked=calendar.enabled!==false;
@@ -13549,6 +13714,13 @@ function renderCalendarImports() {
     const colour=document.createElement("input");colour.type="color";colour.value=calendarImportColour(calendar.colour);
     colour.setAttribute("aria-label","Colour for "+calendar.name);
     const label=document.createElement("span");label.className="calendar-import-name";label.textContent=calendar.name;
+    if(isCalendarSubscription(calendar)){
+      const meta=document.createElement("small");meta.className="calendar-subscription-meta";
+      let host="Subscribed calendar";try{host=new URL(calendar.url).hostname;}catch{}
+      const last=Date.parse(calendar.lastFetchedAt);
+      meta.textContent="Live · "+host+(Number.isFinite(last)?" · Updated "+new Date(last).toLocaleDateString("en-GB"):"");
+      label.appendChild(meta);
+    }
     const actions=document.createElement("div");actions.className="calendar-import-actions";
     const current=()=>calendarReady()?calendarImportRegistry()?.[id]:null;
     visible.addEventListener("change",()=>{const c=current();if(!c)return;c.enabled=visible.checked;saveTopicTasks();renderCalendar();});
@@ -13564,7 +13736,9 @@ function renderCalendarImports() {
     }));
     const file=document.createElement("input");file.type="file";file.accept=".ics,text/calendar";file.hidden=true;
     file.addEventListener("change",()=>{const selected=file.files[0];if(selected)void calendarImportFile(selected,"",id);});
-    actions.appendChild(calendarButton("Replace file",()=>{if(current())file.click();}));
+    if(isCalendarSubscription(calendar)){
+      actions.appendChild(calendarButton("↻ Refresh",()=>{if(current())void calendarRefreshSubscription(id);}));
+    }else actions.appendChild(calendarButton("Replace file",()=>{if(current())file.click();}));
     actions.appendChild(calendarButton("Remove",()=>{
       const c=current();if(!c||!confirm("Remove imported calendar “"+c.name+"” and its events?"))return;
       delete calendarImportRegistry()[id];saveTopicTasks();renderCalendar();calendarImportStatus("Removed "+c.name+".");
@@ -13681,7 +13855,7 @@ function showCalendar() {
     cal("libraryTopicsHeading").style.display = "none";
     calendarPage.style.display = "block";
     window.scrollTo(0,0);
-    void syncTasksWithCloud();
+    void syncTasksWithCloud().then(()=>calendarRefreshSubscriptions(true));
   }
   renderCalendar();
   return true;
@@ -14215,6 +14389,11 @@ function resetTaskCloudSession() {
   cal("calendarQuickRange").open=false;
   cal("calendarQuickStatus").textContent="";
   cal("calendarImportForm").reset();
+  cal("calendarSubscriptionForm").reset();
+  calendarSubscriptionChecks.clear();
+  calendarSubscriptionPending.clear();
+  calendarSubscriptionBatch=null;
+  cal("calendarRefreshSubscriptions").hidden=true;
   cal("calendarImportList").replaceChildren();
   cal("calendarImportCount").textContent="";
   cal("calendarImportStatus").textContent="";
@@ -14472,7 +14651,10 @@ supabaseClient.auth.onAuthStateChange(function (event, session) {
   }
 });
 
-window.addEventListener("online", syncTasksWithCloud);
+window.addEventListener("online", async ()=>{
+  await syncTasksWithCloud();
+  if(isCalendarOpen())void calendarRefreshSubscriptions(true);
+});
 
 document.addEventListener("visibilitychange", function () {
   if ((document.visibilityState === "visible" && taskCloud.userId) ||

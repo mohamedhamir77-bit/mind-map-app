@@ -3668,3 +3668,10 @@ button.calendar-day.calendar-day-outside[aria-pressed="true"] { background:#eff6
   background:var(--calendar-import-colour); color:var(--calendar-import-ink);
 }
 .calendar-agenda-item.calendar-imported-event { border-left-color:var(--calendar-import-colour); }
+
+.calendar-subscription-details { margin:12px 0 4px; padding:8px 0; border-top:1px solid #e2e8f0; }
+.calendar-subscription-details summary { color:#0f766e; }
+.calendar-subscription-note { margin:6px 0 0; color:#64748b; font-size:12px; overflow-wrap:anywhere; }
+.calendar-subscription-meta { display:block; margin-top:4px; font-size:11px; font-weight:400; color:#64748b; overflow-wrap:anywhere; }
+#calendarSubscriptionAdd,#calendarRefreshSubscriptions { background:#0f766e; color:#fff; font-size:14px; min-height:40px; }
+#calendarRefreshSubscriptions { margin-top:6px; padding:8px 12px; }

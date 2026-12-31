@@ -17,12 +17,12 @@ function componentFor(text){
   if(parsed[0]!=="vcalendar") throw Error("Choose a valid single-calendar .ics file.");
   return new ICAL.Component(parsed);
 }
-export function inspect(text){
+export function inspect(text,{allowEmpty=false}={}){
   const root=componentFor(text), components=root.getAllSubcomponents("vevent");
-  if(!components.length) throw Error("No events were found in this calendar.");
+  if(!components.length&&!allowEmpty) throw Error("No events were found in this calendar.");
   if(components.length>3000) throw Error("This calendar has too many event records. Export a smaller date range.");
   const active=components.filter(c=>c.hasProperty("dtstart") && c.getFirstPropertyValue("status")!=="CANCELLED");
-  if(!active.length) throw Error("No active calendar events were found.");
+  if(!active.length&&(!allowEmpty||components.some(c=>!canceled(c)))) throw Error("No active calendar events were found.");
   return {name:textValue(root.getFirstPropertyValue("x-wr-calname"),80),count:components.length};
 }
 // Some exports omit VTIMEZONE but provide an IANA TZID. Resolve that wall time

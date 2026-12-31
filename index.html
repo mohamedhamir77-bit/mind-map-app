@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>My Learning Library</title>
-    <link rel="stylesheet" href="style.css?v=116" />
+    <link rel="stylesheet" href="style.css?v=117" />
   </head>
 
   <body>
@@ -310,6 +310,16 @@
       <label>Calendar file (.ics)<input type="file" id="calendarImportFile" accept=".ics,text/calendar" required /></label>
       <button type="submit" id="calendarImportAdd">Import calendar</button>
     </form>
+    <details class="calendar-subscription-details">
+      <summary>Subscribe to a calendar link</summary>
+      <form id="calendarSubscriptionForm" class="calendar-import-form">
+        <label>Calendar name (optional)<input type="text" id="calendarSubscriptionName" maxlength="80" placeholder="e.g. Family calendar" /></label>
+        <label>Private or public ICS link<input type="text" id="calendarSubscriptionURL" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="https://… or webcal://…" required /></label>
+        <button type="submit" id="calendarSubscriptionAdd">Subscribe</button>
+      </form>
+      <p class="calendar-subscription-note">Subscription links and events are saved with your private synced calendar data. Do not share private links.</p>
+    </details>
+    <button type="button" id="calendarRefreshSubscriptions" hidden>↻ Refresh subscriptions</button>
     <p id="calendarImportStatus" role="status"></p>
     <p id="calendarImportWarnings" role="status"></p>
   </details>
@@ -536,6 +546,6 @@
       <!-- canvasWorkspace -->
     </div>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="script.js?v=192"></script>
+    <script src="script.js?v=193"></script>
   </body>
 </html>
