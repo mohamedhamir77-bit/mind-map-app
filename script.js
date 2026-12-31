@@ -10580,7 +10580,7 @@ function standaloneTaskPanels() {
 
 function linkedTaskPanels() {
   return topics.filter(t => t !== GENERAL_INBOX && t !== TASK_CATEGORY_REGISTRY &&
-    t !== CALENDAR_EVENT_REGISTRY && t !== DELETED_TASK_REGISTRY && !isTaskCategoryKey(t));
+    t !== CALENDAR_EVENT_REGISTRY && t !== CALENDAR_IMPORT_REGISTRY && t !== DELETED_TASK_REGISTRY && !isTaskCategoryKey(t));
 }
 
 function taskPanelTopics() {
@@ -13388,6 +13388,9 @@ function newTaskCloudState() {
    INDEPENDENT CALENDAR
 ======================================== */
 const CALENDAR_EVENT_REGISTRY = "__calendar_events_v1__";
+const CALENDAR_IMPORT_REGISTRY = "__calendar_imports_v1__";
+const CALENDAR_IMPORT_COLOURS=["#059669","#7c3aed","#d97706","#db2777","#0891b2","#475569"];
+let calendarImportEngine=null, calendarImportPromise=null, calendarImportLoading=false;
 const calendarPage = document.getElementById("calendarPage");
 const cal = id => document.getElementById(id);
 let calendarView = "month";
@@ -13438,6 +13441,146 @@ function ensureCalendarRegistry() {
   }
   return calendarRegistry();
 }
+// Imported files are stored separately from personal events and never become tasks.
+function calendarImportRegistry(data=topicTasks) {
+  const value=data[CALENDAR_IMPORT_REGISTRY];
+  return value && typeof value==="object" && !Array.isArray(value)?value:null;
+}
+function calendarImportRecords() {
+  return Object.entries(calendarImportRegistry()||{}).filter(([id,c])=>
+    c && c.id===id && typeof c.name==="string" && typeof c.ics==="string");
+}
+function calendarImportColour(value) {
+  return /^#[0-9a-f]{6}$/i.test(value||"")?value:"#059669";
+}
+function calendarImportInk(colour) {
+  const r=parseInt(colour.slice(1,3),16),g=parseInt(colour.slice(3,5),16),b=parseInt(colour.slice(5,7),16);
+  const lin=x=>{x/=255;return x<=.04045?x/12.92:((x+.055)/1.055)**2.4;};
+  return .2126*lin(r)+.7152*lin(g)+.0722*lin(b)>.179?"#111827":"#ffffff";
+}
+function calendarApplyImportColour(element,item) {
+  if(!item.source)return;
+  const colour=calendarImportColour(item.source.colour);
+  element.style.setProperty("--calendar-import-colour",colour);
+  element.style.setProperty("--calendar-import-ink",calendarImportInk(colour));
+  element.classList.add("calendar-imported-event");
+}
+function calendarLoadImportEngine() {
+  if(!calendarImportPromise) {
+    // The parser is bundled locally; no calendar data goes to a third-party parser.
+    calendarImportPromise=import("./calendar-import.js?v=1").then(module=>{
+      calendarImportEngine=module;
+      return module;
+    }).catch(error=>{calendarImportPromise=null;throw error;});
+  }
+  return calendarImportPromise;
+}
+function calendarImportStatus(message) {cal("calendarImportStatus").textContent=message;}
+function calendarImportedEvents(first,last) {
+  const calendars=calendarImportRecords().filter(([,c])=>c.enabled!==false);
+  const warnings=cal("calendarImportWarnings"), result=[];
+  warnings.textContent="";
+  if(!calendars.length)return result;
+  if(!calendarImportEngine) {
+    if(!calendarImportLoading) {
+      calendarImportLoading=true;
+      calendarLoadImportEngine().then(()=>{
+        calendarImportLoading=false;if(isCalendarOpen())renderCalendar();
+      }).catch(()=>{calendarImportLoading=false;warnings.textContent="Could not load the calendar parser. Refresh the page and try again.";});
+    }
+    return result;
+  }
+  const issues=[];
+  for(const [id,calendar] of calendars){
+    try{
+      const {events,warnings:messages}=calendarImportEngine.eventsForRange(calendar.ics,first,last);
+      for(const event of events){
+        const source={id,name:calendar.name,colour:calendarImportColour(calendar.colour)};
+        result.push([JSON.stringify(["import",id,event.id]),{...event,source}]);
+      }
+      for(const message of messages)issues.push(calendar.name+": "+message);
+    }catch{issues.push(calendar.name+": could not read this calendar.");}
+  }
+  warnings.textContent=issues.join(" ");
+  if(issues.length)cal("calendarImports").open=true;
+  return result;
+}
+async function calendarImportFile(file,name,replaceId=null) {
+  if(!file||!calendarReady())return;
+  const session=taskCloud, original=replaceId?calendarImportRegistry()?.[replaceId]:null;
+  if(replaceId&&!original)return;
+  try{
+    const engine=await calendarLoadImportEngine();
+    if(file.size>engine.MAX_FILE_BYTES)throw Error("File exceeds 512 KB. Export a smaller date range.");
+    const ics=(await file.text()).replace(/^\uFEFF/,"").replace(/\r\n/g,"\n").trim();
+    const info=engine.inspect(ics);
+    if(session!==taskCloud||!calendarReady())return;
+    const registry=calendarImportRegistry();
+    if(topicTasks[CALENDAR_IMPORT_REGISTRY]!==undefined&&!registry)throw Error("Imported calendar data could not be read.");
+    if(replaceId&&(!registry?.[replaceId]||registry[replaceId].ics!==original.ics))throw Error("Calendar changed elsewhere. Reopen and retry.");
+    const records=calendarImportRecords(), duplicate=records.find(([id,c])=>id!==replaceId&&c.ics===ics);
+    if(duplicate)throw Error("This file is already imported as "+duplicate[1].name+".");
+    const total=records.filter(([id])=>id!==replaceId).reduce((sum,[,c])=>sum+engine.byteCount(c.ics),engine.byteCount(ics));
+    if(total>engine.MAX_TOTAL_BYTES)throw Error("Combined calendar files exceed 1 MB. Remove an old calendar or use smaller exports.");
+    const id=replaceId||crypto.randomUUID();
+    const existing=registry?.[id];
+    const label=(name.trim()||existing?.name||info.name||file.name.replace(/\.ics$/i,"")).trim().slice(0,80)||"Imported calendar";
+    if(records.some(([other,c])=>other!==id&&c.name.toLowerCase()===label.toLowerCase()))
+      throw Error("A calendar named "+label+" already exists. Use Replace file to update it.");
+    if(!registry)topicTasks[CALENDAR_IMPORT_REGISTRY]=Object.create(null);
+    calendarImportRegistry()[id]={id,name:label,ics,colour:existing?.colour||CALENDAR_IMPORT_COLOURS[records.length%CALENDAR_IMPORT_COLOURS.length],
+      enabled:existing?.enabled!==false,importedAt:new Date().toISOString()};
+    saveTopicTasks();
+    if(!replaceId)cal("calendarImportForm").reset();
+    renderCalendar();
+    calendarImportStatus((replaceId?"Updated ":"Imported ")+label+" ("+info.count+" event records).");
+  }catch(error){
+    if(session===taskCloud)calendarImportStatus(error.message||"Calendar import failed.");
+  }
+}
+function renderCalendarImports() {
+  const list=cal("calendarImportList"), records=calendarImportRecords();
+  list.replaceChildren();
+  cal("calendarImportCount").textContent=records.length?"("+records.length+" imported)":"";
+  for(const [id,calendar] of records) {
+    const row=document.createElement("div");row.className="calendar-import-row";
+    const visible=document.createElement("input");visible.type="checkbox";visible.checked=calendar.enabled!==false;
+    visible.setAttribute("aria-label","Show "+calendar.name);
+    const colour=document.createElement("input");colour.type="color";colour.value=calendarImportColour(calendar.colour);
+    colour.setAttribute("aria-label","Colour for "+calendar.name);
+    const label=document.createElement("span");label.className="calendar-import-name";label.textContent=calendar.name;
+    const actions=document.createElement("div");actions.className="calendar-import-actions";
+    const current=()=>calendarReady()?calendarImportRegistry()?.[id]:null;
+    visible.addEventListener("change",()=>{const c=current();if(!c)return;c.enabled=visible.checked;saveTopicTasks();renderCalendar();});
+    colour.addEventListener("change",()=>{const c=current();if(!c)return;c.colour=calendarImportColour(colour.value);saveTopicTasks();renderCalendar();});
+    actions.appendChild(calendarButton("Rename",()=>{
+      const c=current();if(!c)return;const name=prompt("Calendar name:",c.name);
+      if(name===null||!name.trim())return;
+      const label=name.trim().slice(0,80);
+      if(calendarImportRecords().some(([other,entry])=>other!==id&&entry.name.toLowerCase()===label.toLowerCase())){
+        calendarImportStatus("A calendar with that name already exists.");return;
+      }
+      c.name=label;saveTopicTasks();renderCalendar();
+    }));
+    const file=document.createElement("input");file.type="file";file.accept=".ics,text/calendar";file.hidden=true;
+    file.addEventListener("change",()=>{const selected=file.files[0];if(selected)void calendarImportFile(selected,"",id);});
+    actions.appendChild(calendarButton("Replace file",()=>{if(current())file.click();}));
+    actions.appendChild(calendarButton("Remove",()=>{
+      const c=current();if(!c||!confirm("Remove imported calendar “"+c.name+"” and its events?"))return;
+      delete calendarImportRegistry()[id];saveTopicTasks();renderCalendar();calendarImportStatus("Removed "+c.name+".");
+    },"calendar-import-remove"));
+    actions.appendChild(file);row.append(visible,colour,label,actions);list.appendChild(row);
+  }
+}
+cal("calendarImportForm").addEventListener("submit",async event=>{
+  event.preventDefault();
+  const button=cal("calendarImportAdd");
+  if(button.disabled)return;
+  button.disabled=true;
+  try{await calendarImportFile(cal("calendarImportFile").files[0],cal("calendarImportName").value);}
+  finally{button.disabled=false;}
+});
+
 function calendarEventRecords(data = topicTasks) {
   return Object.entries(calendarRegistry(data) || {}).filter(([id,event]) =>
     event && typeof event === "object" && event.id === id &&
@@ -13446,16 +13589,45 @@ function calendarEventRecords(data = topicTasks) {
 function calendarValidTime(value) {
   return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
-function collectCalendarEntries(showCompleted = false) {
+// Legacy events without endDate remain single-day events.
+function calendarEventEndDate(event) {
+  return calendarParseDate(event.endDate) && event.endDate>=event.date ? event.endDate : event.date;
+}
+function calendarRangeError(date,endDate,start,end) {
+  if (!calendarParseDate(date) || !calendarParseDate(endDate)) return "Enter valid start and end dates.";
+  if (endDate<date) return "The end date cannot be before the start date.";
+  if (start && !calendarValidTime(start)) return "Enter a valid start time.";
+  if (end && (!start || !calendarValidTime(end))) return "Enter a start time and a valid end time.";
+  if (end && endDate===date && end<=start) return "The end time must be later than the start time, or select a later end date.";
+  return "";
+}
+function calendarEventRangeText(date,endDate,start="",end="") {
+  const opts={day:"numeric",month:"short",year:"numeric"};
+  const from=calendarDateText(date,opts), to=calendarDateText(endDate,opts);
+  if (date===endDate) return start ? start+(end?" – "+end:"") : "All day";
+  return from+(start?", "+start:"")+" – "+to+(end?", "+end:"");
+}
+function collectCalendarEntries(showCompleted,firstDate,lastDate) {
   const byDate = new Map();
   function add(entry) {
-    if (!calendarParseDate(entry.date)) return;
+    if (!calendarParseDate(entry.date) || entry.date<firstDate || entry.date>lastDate) return;
     if (!byDate.has(entry.date)) byDate.set(entry.date,[]);
     byDate.get(entry.date).push(entry);
   }
-  for (const [id,event] of calendarEventRecords()) {
-    add({kind:"event", date:event.date, title:event.title, id,
-      time:calendarValidTime(event.start) ? event.start : "", event});
+  for (const [id,event] of [...calendarEventRecords(),...calendarImportedEvents(firstDate,lastDate)]) {
+    const endDate=calendarEventEndDate(event);
+    // Only expand the days visible in this view, even for very long events.
+    const from=event.date>firstDate?event.date:firstDate;
+    const to=endDate<lastDate?endDate:lastDate;
+    if (from>to) continue;
+    for (let day=calendarParseDate(from); day && calendarDateKey(day)<=to; day=calendarAddDays(day,1)) {
+      const date=calendarDateKey(day);
+      const first=date===event.date, last=date===endDate;
+      const time=first && calendarValidTime(event.start) ? event.start :
+        !first && last && calendarValidTime(event.end) ? event.end : "";
+      add({kind:"event",date,title:event.title,id,time,event,source:event.source,
+        dayPrefix:!first && last && time ? "Until "+time : time});
+    }
   }
   for (const {topic,task} of getAllDashboardTasks()) {
     if (!task || (!showCompleted && task.completed)) continue;
@@ -13517,6 +13689,11 @@ function showCalendar() {
 
 function setCalendarDate(key) {
   if (!calendarParseDate(key)) return;
+  if (calendarSelectedDate !== key) {
+    cal("calendarQuickStatus").textContent = "";
+    cal("calendarQuickStartDate").value = key;
+    cal("calendarQuickEndDate").value = "";
+  }
   calendarSelectedDate = key;
   renderCalendar();
 }
@@ -13533,7 +13710,37 @@ function calendarButton(label, action, className) {
   btn.addEventListener("click",action);
   return btn;
 }
-function calendarDayCell(date, entries, currentMonth) {
+function calendarIsSpanningEvent(item) {
+  return item.kind==="event" && calendarEventEndDate(item.event)>item.event.date;
+}
+
+// Pack spans into non-overlapping lanes, one segment per calendar week.
+function calendarWeekSpanLayout(days, entries, maxLanes) {
+  const keys=days.map(calendarDateKey), ranges=new Map();
+  keys.forEach((key,col)=>{
+    for (const item of entries.get(key)||[]) {
+      if (!calendarIsSpanningEvent(item)) continue;
+      const existing=ranges.get(item.id);
+      if (existing) existing.last=col;
+      else ranges.set(item.id,{item,first:col,last:col});
+    }
+  });
+  const sorted=[...ranges.values()].sort((a,b)=>
+    a.first-b.first || a.item.event.date.localeCompare(b.item.event.date) ||
+    b.last-a.last || a.item.title.localeCompare(b.item.title) ||
+    String(a.item.id).localeCompare(String(b.item.id)));
+  const laneEnds=[], visible=[], visibleIds=new Set();
+  for (const range of sorted) {
+    let lane=laneEnds.findIndex(last=>last<range.first);
+    if (lane===-1) lane=laneEnds.length;
+    if (lane>=maxLanes) continue;
+    laneEnds[lane]=range.last;
+    visible.push({...range,lane});
+    visibleIds.add(range.item.id);
+  }
+  return {keys,visible,visibleIds,lanes:laneEnds.length};
+}
+function calendarDayCell(date, entries, currentMonth, layout) {
   const key = calendarDateKey(date);
   const day = calendarButton("", () => setCalendarDate(key), "calendar-day");
   day.setAttribute("aria-label", calendarDateText(key) + ", " + entries.length + " items");
@@ -13544,30 +13751,76 @@ function calendarDayCell(date, entries, currentMonth) {
   number.className = "calendar-day-number";
   number.textContent = date.getDate();
   day.appendChild(number);
-  for (const item of entries.slice(0,calendarView==="week"?6:3)) {
+  const max = calendarView==="week"?6:3;
+  if (layout.lanes) {
+    const space=document.createElement("span");
+    space.className="calendar-span-space";
+    space.setAttribute("aria-hidden","true");
+    day.appendChild(space);
+  }
+  // Multi-day events are drawn once in the overlay, not repeated in every cell.
+  const singles=entries.filter(item=>!calendarIsSpanningEvent(item));
+  const shown=singles.slice(0,Math.max(0,max-layout.lanes));
+  for (const item of shown) {
     const strip = document.createElement("span");
     strip.className = "calendar-day-item "+calendarKindClass(item);
-    strip.textContent = (item.time ? item.time+" " : "")+item.title;
+    const prefix=item.dayPrefix || item.time;
+    strip.textContent = (prefix ? prefix+" " : "")+item.title;
+    calendarApplyImportColour(strip,item);
     if (item.task?.completed) strip.classList.add("calendar-completed");
     day.appendChild(strip);
   }
-  const max = calendarView==="week"?6:3;
-  if (entries.length>max) {
+  const visibleSpans=entries.filter(item=>calendarIsSpanningEvent(item)&&layout.visibleIds.has(item.id)).length;
+  const remaining=entries.length-shown.length-visibleSpans;
+  if (remaining>0) {
     const more = document.createElement("span");
     more.className = "calendar-day-more";
-    more.textContent = "+"+(entries.length-max)+" more";
+    more.textContent = "+"+remaining+" more";
     day.appendChild(more);
   }
   return day;
+}
+function calendarWeekRow(days,entries,currentMonth) {
+  const layout=calendarWeekSpanLayout(days,entries,calendarView==="week"?6:3);
+  const row=document.createElement("div");
+  row.className="calendar-week-row";
+  row.style.setProperty("--calendar-span-lanes",String(layout.lanes));
+  for (const day of days) {
+    row.appendChild(calendarDayCell(day,entries.get(calendarDateKey(day))||[],currentMonth,layout));
+  }
+  if (layout.visible.length) {
+    const overlay=document.createElement("div");
+    overlay.className="calendar-span-overlay";
+    // The date buttons and selected-day agenda remain accessible; no click stealing.
+    overlay.setAttribute("aria-hidden","true");
+    for (const {item,first,last,lane} of layout.visible) {
+      const event=item.event, bar=document.createElement("span");
+      const continuesBefore=event.date<layout.keys[first];
+      const continuesAfter=calendarEventEndDate(event)>layout.keys[last];
+      bar.className="calendar-span-bar"+
+        (continuesBefore?" calendar-span-cont-before":"")+
+        (continuesAfter?" calendar-span-cont-after":"");
+      bar.style.gridColumn=(first+1)+" / "+(last+2);
+      bar.style.gridRow=String(lane+1);
+      calendarApplyImportColour(bar,item);
+      const prefix=!continuesBefore && calendarValidTime(event.start)?event.start+" ":"";
+      bar.textContent=(continuesBefore?"‹ ":"")+prefix+event.title+(continuesAfter?" ›":"");
+      overlay.appendChild(bar);
+    }
+    row.appendChild(overlay);
+  }
+  return row;
 }
 function renderCalendar() {
   if (!isCalendarOpen()) return;
   const selected = calendarParseDate(calendarSelectedDate) || new Date();
   calendarSelectedDate = calendarDateKey(selected);
   cal("calendarJumpDate").value = calendarSelectedDate;
+  if (!cal("calendarQuickStartDate").value) cal("calendarQuickStartDate").value=calendarSelectedDate;
+  updateCalendarQuickRangeLabel();
+  renderCalendarImports();
   document.querySelectorAll("[data-calendar-view]").forEach(btn =>
     btn.setAttribute("aria-pressed",String(btn.dataset.calendarView===calendarView)));
-  const entries = collectCalendarEntries(cal("calendarShowCompleted").checked);
   const grid = cal("calendarGrid");
   grid.replaceChildren();
   grid.hidden = calendarView==="agenda";
@@ -13590,13 +13843,18 @@ function renderCalendar() {
     cal("calendarPeriodTitle").textContent = calendarDateText(calendarSelectedDate,{day:"numeric",month:"short"})+
       " – "+calendarDateText(calendarDateKey(end),{day:"numeric",month:"short",year:"numeric"});
   }
+  const firstDate=days.length?calendarDateKey(days[0]):calendarSelectedDate;
+  const lastDate=days.length?calendarDateKey(days[days.length-1]):calendarDateKey(calendarAddDays(selected,29));
+  const entries=collectCalendarEntries(cal("calendarShowCompleted").checked,firstDate,lastDate);
   if (calendarView!=="agenda") {
     for (const name of ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]) {
       const heading = document.createElement("div");
       heading.className = "calendar-weekday"; heading.textContent=name;
       grid.appendChild(heading);
     }
-    for (const day of days) grid.appendChild(calendarDayCell(day,entries.get(calendarDateKey(day))||[],selected.getMonth()));
+    for (let i=0;i<days.length;i+=7) {
+      grid.appendChild(calendarWeekRow(days.slice(i,i+7),entries,selected.getMonth()));
+    }
   }
   renderCalendarAgenda(entries);
 }
@@ -13630,6 +13888,7 @@ function renderCalendarAgenda(entries) {
 function calendarAgendaItem(item) {
   const row=document.createElement("div");
   row.className="calendar-agenda-item "+calendarKindClass(item);
+  calendarApplyImportColour(row,item);
   const details=document.createElement("div");
   details.className="calendar-agenda-details";
   const title=document.createElement("strong");
@@ -13638,17 +13897,23 @@ function calendarAgendaItem(item) {
   const meta=document.createElement("div");
   meta.className="calendar-agenda-meta";
   meta.textContent=item.kind==="event"
-    ? calendarLabel(item)+(item.event.end && calendarValidTime(item.event.end)?" – "+item.event.end:"")
+    ? calendarEventRangeText(item.event.date,item.event.actualEndDate||calendarEventEndDate(item.event),
+        calendarValidTime(item.event.start)?item.event.start:"",
+        item.event.actualEndTime||(calendarValidTime(item.event.end)?item.event.end:""))+
+      (item.source?" · "+item.source.name:"")
     : calendarLabel(item)+" · "+taskPanelLabel(item.topic)+(item.task.completed?" · Completed":"");
   details.append(title,meta);
-  if (item.kind==="event" && item.event.notes) {
+  if (item.kind==="event" && (item.event.notes||item.event.location)) {
     const notes=document.createElement("p");
-    notes.className="calendar-event-notes"; notes.textContent=item.event.notes; details.appendChild(notes);
+    notes.className="calendar-event-notes";
+    notes.textContent=[item.event.location,item.event.notes].filter(Boolean).join("\n");
+    details.appendChild(notes);
   }
   const actions=document.createElement("div");
   actions.className="calendar-agenda-actions";
-  if (item.kind==="event") actions.appendChild(calendarButton("Edit",()=>showCalendarEventForm(item.id)));
-  else {
+  if (item.kind==="event") {
+    if(!item.source)actions.appendChild(calendarButton("Edit",()=>showCalendarEventForm(item.id)));
+  } else {
     actions.appendChild(calendarButton("Open task",()=>openCalendarTask(item.topic,item.task.id)));
     actions.appendChild(calendarButton("Plan",()=>showCalendarPlanForm(item.topic,item.task.id,item.date)));
   }
@@ -13666,6 +13931,43 @@ function openCalendarTask(topic,id) {
   });
 }
 function calendarReady() { return taskCloud.ready && !taskAuthChanging; }
+// Quick entry remains one click for a single-day all-day event.
+function updateCalendarQuickRangeLabel() {
+  const date=cal("calendarQuickStartDate").value || calendarSelectedDate;
+  const endDate=cal("calendarQuickEndDate").value || date;
+  const options={weekday:"short",day:"numeric",month:"short",year:"numeric"};
+  const start=cal("calendarQuickStartTime").value, end=cal("calendarQuickEndTime").value;
+  cal("calendarQuickDate").textContent="· "+calendarDateText(date,options)+
+    (start?", "+start:"")+
+    (endDate!==date?" – "+calendarDateText(endDate,options)+(end?", "+end:""):
+      end?" – "+end:"");
+}
+for (const id of ["calendarQuickStartDate","calendarQuickEndDate","calendarQuickStartTime","calendarQuickEndTime"]) {
+  cal(id).addEventListener("change",updateCalendarQuickRangeLabel);
+}
+cal("calendarQuickForm").addEventListener("submit",event=>{
+  event.preventDefault();
+  const input=cal("calendarQuickTitle"), status=cal("calendarQuickStatus");
+  if (!calendarReady()) { status.textContent="Sign in and wait for tasks to load."; return; }
+  const title=input.value.trim(), date=cal("calendarQuickStartDate").value || calendarSelectedDate;
+  const endDate=cal("calendarQuickEndDate").value || date;
+  const start=cal("calendarQuickStartTime").value, end=cal("calendarQuickEndTime").value;
+  if (!title || title.length>200) { status.textContent="Enter an event name."; return; }
+  const rangeError=calendarRangeError(date,endDate,start,end);
+  if (rangeError) { status.textContent=rangeError; cal("calendarQuickRange").open=true; return; }
+  const registry=ensureCalendarRegistry();
+  if (!registry) { status.textContent="Calendar data could not be read. No changes were made."; return; }
+  const id=crypto.randomUUID();
+  registry[id]={id,title,date,endDate,start,end,notes:"",createdAt:new Date().toISOString()};
+  saveTopicTasks();
+  cal("calendarQuickForm").reset();
+  cal("calendarQuickRange").open=false;
+  setCalendarDate(date);
+  status.textContent="Added to "+calendarDateText(date,{day:"numeric",month:"short"})+
+    (endDate!==date?" – "+calendarDateText(endDate,{day:"numeric",month:"short"}):"")+".";
+  input.focus({preventScroll:true});
+});
+
 function showCalendarEventForm(id = null) {
   if (!calendarReady()) return;
   closeCalendarForms();
@@ -13676,6 +13978,8 @@ function showCalendarEventForm(id = null) {
   cal("calendarEventFormTitle").textContent=event?"Edit event":"New event";
   cal("calendarEventTitle").value=event?.title||"";
   cal("calendarEventDate").value=event?.date||calendarSelectedDate;
+  cal("calendarEventEndDate").value=event && calendarEventEndDate(event)!==event.date
+    ? calendarEventEndDate(event) : "";
   cal("calendarEventStart").value=event?.start||"";
   cal("calendarEventEnd").value=event?.end||"";
   cal("calendarEventNotes").value=event?.notes||"";
@@ -13692,16 +13996,16 @@ cal("calendarEventForm").addEventListener("submit",event=>{
   if (!calendarReady()) return;
   const error=cal("calendarEventError");
   const title=cal("calendarEventTitle").value.trim(), date=cal("calendarEventDate").value;
+  const endDate=cal("calendarEventEndDate").value || date;
   const start=cal("calendarEventStart").value, end=cal("calendarEventEnd").value;
-  if (!title || !calendarParseDate(date)) { error.textContent="Enter a name and valid date."; return; }
-  if ((start && !calendarValidTime(start)) || (end && (!start || !calendarValidTime(end) || end<=start))) {
-    error.textContent="An end time must be later than the start time."; return;
-  }
+  if (!title || title.length>200) { error.textContent="Enter an event name."; return; }
+  const rangeError=calendarRangeError(date,endDate,start,end);
+  if (rangeError) { error.textContent=rangeError; return; }
   if (!calendarCurrentEventUnchanged()) { error.textContent="This event changed on another device. Cancel and reopen it."; return; }
   const registry=ensureCalendarRegistry();
   if (!registry) { error.textContent="Calendar data could not be read. No changes were made."; return; }
   const id=calendarEditingEvent||crypto.randomUUID();
-  registry[id]={id,title,date,start,end,notes:cal("calendarEventNotes").value.trim(),
+  registry[id]={id,title,date,endDate,start,end,notes:cal("calendarEventNotes").value.trim(),
     createdAt:registry[id]?.createdAt||new Date().toISOString()};
   saveTopicTasks();
   closeCalendarForms(); setCalendarDate(date);
@@ -13907,6 +14211,16 @@ function resetTaskCloudSession() {
   taskCreateForm.reset();
   taskCreateDetails.open = false;
   closeCalendarForms();
+  cal("calendarQuickForm").reset();
+  cal("calendarQuickRange").open=false;
+  cal("calendarQuickStatus").textContent="";
+  cal("calendarImportForm").reset();
+  cal("calendarImportList").replaceChildren();
+  cal("calendarImportCount").textContent="";
+  cal("calendarImportStatus").textContent="";
+  cal("calendarImportWarnings").textContent="";
+  cal("calendarImports").open=false;
+  cal("calendarQuickDate").textContent="";
   cal("calendarGrid").replaceChildren();
   cal("calendarAgendaList").replaceChildren();
   calendarSelectedDate=calendarDateKey(new Date());

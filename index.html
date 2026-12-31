@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>My Learning Library</title>
-    <link rel="stylesheet" href="style.css?v=112" />
+    <link rel="stylesheet" href="style.css?v=116" />
   </head>
 
   <body>
@@ -285,6 +285,34 @@
       <input type="date" id="calendarJumpDate" aria-label="Go to date" />
     </div>
   </div>
+  <form id="calendarQuickForm" class="calendar-quick-form">
+    <label for="calendarQuickTitle">Quick event <span id="calendarQuickDate"></span></label>
+    <div class="calendar-quick-row">
+      <input type="text" id="calendarQuickTitle" maxlength="200" required placeholder="Type an event and press Enter…" />
+      <button type="submit" id="calendarQuickAdd">+ Add</button>
+    </div>
+    <details id="calendarQuickRange" class="calendar-quick-range">
+      <summary>Date &amp; time range (optional)</summary>
+      <div class="calendar-time-row calendar-quick-range-fields">
+        <label>From date<input type="date" id="calendarQuickStartDate" min="1900-01-01" max="2199-12-31" /></label>
+        <label>To date (inclusive)<input type="date" id="calendarQuickEndDate" min="1900-01-01" max="2199-12-31" /></label>
+        <label>From time<input type="time" id="calendarQuickStartTime" /></label>
+        <label>To time<input type="time" id="calendarQuickEndTime" /></label>
+      </div>
+    </details>
+    <p id="calendarQuickStatus" role="status"></p>
+  </form>
+  <details id="calendarImports" class="calendar-imports">
+    <summary>My Calendars <span id="calendarImportCount"></span></summary>
+    <div id="calendarImportList"></div>
+    <form id="calendarImportForm" class="calendar-import-form">
+      <label>Calendar name (optional)<input type="text" id="calendarImportName" maxlength="80" placeholder="e.g. Family calendar" /></label>
+      <label>Calendar file (.ics)<input type="file" id="calendarImportFile" accept=".ics,text/calendar" required /></label>
+      <button type="submit" id="calendarImportAdd">Import calendar</button>
+    </form>
+    <p id="calendarImportStatus" role="status"></p>
+    <p id="calendarImportWarnings" role="status"></p>
+  </details>
   <h3 id="calendarPeriodTitle" aria-live="polite"></h3>
   <div class="calendar-legend">
     <span><i class="calendar-dot calendar-event"></i>Event</span>
@@ -298,8 +326,10 @@
     <h3 id="calendarEventFormTitle">New event</h3>
     <label for="calendarEventTitle">Event name</label>
     <input type="text" id="calendarEventTitle" required maxlength="200" placeholder="e.g. Appointment" />
-    <label for="calendarEventDate">Date</label>
-    <input type="date" id="calendarEventDate" required />
+    <div class="calendar-time-row">
+      <label>From date<input type="date" id="calendarEventDate" min="1900-01-01" max="2199-12-31" required /></label>
+      <label>To date (inclusive)<input type="date" id="calendarEventEndDate" min="1900-01-01" max="2199-12-31" /></label>
+    </div>
     <div class="calendar-time-row">
       <label>Start time (optional)<input type="time" id="calendarEventStart" /></label>
       <label>End time (optional)<input type="time" id="calendarEventEnd" /></label>
@@ -506,6 +536,6 @@
       <!-- canvasWorkspace -->
     </div>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="script.js?v=188"></script>
+    <script src="script.js?v=192"></script>
   </body>
 </html>
