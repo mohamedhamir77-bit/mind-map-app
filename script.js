@@ -10558,6 +10558,7 @@ const taskPanelTitle =
 
 const GENERAL_INBOX = "__general_task_inbox_v1__";
 const TASK_CATEGORY_REGISTRY = "__standalone_task_categories_v1__";
+const DELETED_TASK_REGISTRY = "__deleted_task_ids_v1__";
 const TASK_CATEGORY_PREFIX = "__task_category_v1__:";
 
 function isTaskCategoryKey(key) {
@@ -10579,7 +10580,7 @@ function standaloneTaskPanels() {
 
 function linkedTaskPanels() {
   return topics.filter(t => t !== GENERAL_INBOX && t !== TASK_CATEGORY_REGISTRY &&
-    t !== CALENDAR_EVENT_REGISTRY && !isTaskCategoryKey(t));
+    t !== CALENDAR_EVENT_REGISTRY && t !== DELETED_TASK_REGISTRY && !isTaskCategoryKey(t));
 }
 
 function taskPanelTopics() {
@@ -11011,6 +11012,7 @@ function renderTaskItems() {
         return;
       }
 
+      recordTaskDeletion(task);
       clearTaskNoteDraftTree(task);
       topicTasks[currentTaskTopic] =
         getCurrentTopicTasks().filter(function (item) {
@@ -11415,6 +11417,7 @@ function renderSubtasks(task, depth = 0) {
         return;
       }
 
+      recordTaskDeletion(subtask);
       clearTaskNoteDraftTree(subtask);
       task.subtasks = task.subtasks.filter(
         function (item) {
@@ -13377,7 +13380,7 @@ function newTaskCloudState() {
   return {
     userId: null, revision: null, ready: false,
     dirty: false, busy: false, version: 0,
-    timer: null, draft: null
+    timer: null, draft: null, baseData: null, retries: 0
   };
 }
 
@@ -13801,6 +13804,7 @@ function taskDraftKey(state) {
 function saveTaskDraft(state) {
   state.draft = JSON.stringify({
     revision: state.revision,
+    baseData: state.baseData,
     data: topicTasks
   });
   localStorage.setItem(taskDraftKey(state), state.draft);
@@ -13825,6 +13829,59 @@ function sameTaskData(a, b) {
     return value;
   }
   return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+// Deletions are durable IDs, not merely missing entries in a snapshot.
+function taskDeletionIds(...sources) {
+  const ids = Object.create(null);
+  for (const source of sources) {
+    const registry = source?.[DELETED_TASK_REGISTRY];
+    if (!registry || typeof registry !== "object" || Array.isArray(registry)) continue;
+    for (const [id, deleted] of Object.entries(registry)) {
+      if (deleted === true) ids[id] = true;
+    }
+  }
+  return ids;
+}
+
+function recordTaskDeletion(task) {
+  const ids = taskDeletionIds(topicTasks);
+  function visit(item) {
+    if (!item || typeof item !== "object") return;
+    if (item.id !== undefined && item.id !== null) ids[String(item.id)] = true;
+    if (Array.isArray(item.subtasks)) item.subtasks.forEach(visit);
+  }
+  visit(task);
+  topicTasks[DELETED_TASK_REGISTRY] = ids;
+}
+
+function taskDataWithDeletions(data, ids) {
+  const result = Object.assign(Object.create(null), data || {});
+  function prune(list) {
+    return list.filter(item => !item || ids[String(item.id)] !== true).map(item => {
+      if (!item || !Array.isArray(item.subtasks)) return item;
+      return { ...item, subtasks: prune(item.subtasks) };
+    });
+  }
+  for (const key of Object.keys(result)) {
+    if (Array.isArray(result[key])) result[key] = prune(result[key]);
+  }
+  if (Object.keys(ids).length) result[DELETED_TASK_REGISTRY] = ids;
+  return result;
+}
+
+function taskDataForDeletionComparison(data, ids) {
+  const result = taskDataWithDeletions(data, ids);
+  delete result[DELETED_TASK_REGISTRY];
+  // Opening an empty panel can create an empty array without a task edit.
+  for (const key of Object.keys(result)) {
+    if (Array.isArray(result[key]) && !result[key].length) delete result[key];
+  }
+  return result;
+}
+
+function taskSnapshot(data) {
+  return JSON.parse(JSON.stringify(data || {}));
 }
 
 function resetTaskCloudSession() {
@@ -13932,6 +13989,8 @@ async function syncTasksWithCloud() {
         }
         topicTasks = Object.assign(Object.create(null), saved.data);
         state.revision = saved.revision;
+        state.baseData = saved.baseData && typeof saved.baseData === "object" &&
+          !Array.isArray(saved.baseData) ? saved.baseData : null;
         refreshNeeded = true;
         state.dirty = true;
         state.draft = draft;
@@ -13968,23 +14027,79 @@ async function syncTasksWithCloud() {
       row = created.data;
     }
 
-    if (state.dirty && Number(row.revision) !== state.revision) {
-      if (!sameTaskData(row.data, topicTasks)) {
-        state.ready = true;
-        setTaskSyncStatus("conflict — local changes kept; cloud unchanged");
-        refreshTaskCloudView();
-        return;
-      }
+    const remoteRevision = Number(row.revision);
+    if (!Number.isSafeInteger(remoteRevision)) throw new Error("Invalid cloud revision");
+    if (state.dirty && state.baseData === null && state.revision === remoteRevision) {
+      state.baseData = taskSnapshot(row.data);
+    }
+    const ids = taskDeletionIds(row.data, topicTasks, state.baseData);
+    const remote = taskDataWithDeletions(row.data, ids);
 
-      state.revision = Number(row.revision);
-      state.dirty = false;
-      clearTaskDraft(state);
+    // A deletion-only draft can be safely applied to the newest cloud copy.
+    // Never replace newer, unrelated cloud edits with an old local snapshot.
+    if (state.dirty) {
+      const local = taskDataWithDeletions(topicTasks, ids);
+      const localChanged = !sameTaskData(local, topicTasks);
+      if (localChanged) {
+        topicTasks = local;
+        refreshNeeded = true;
+      }
+      if (remoteRevision !== state.revision) {
+        const localOnlyDeletions = state.baseData !== null &&
+          sameTaskData(taskDataForDeletionComparison(state.baseData, ids),
+                       taskDataForDeletionComparison(local, ids));
+        if (sameTaskData(remote, local) || localOnlyDeletions) {
+          topicTasks = remote;
+          state.revision = remoteRevision;
+          state.baseData = taskSnapshot(row.data);
+          refreshNeeded = true;
+          state.dirty = !sameTaskData(remote, row.data || {});
+          if (state.dirty) saveTaskDraft(state);
+          else clearTaskDraft(state);
+        } else {
+          // Other local edits conflict. Publish only the explicit deletions,
+          // leaving both the newer cloud edits and the local draft intact.
+          state.ready = true;
+          saveTaskDraft(state);
+          if (!sameTaskData(remote, row.data || {})) {
+            const deleted = await supabaseClient.from("user_task_data")
+              .update({ data: remote, revision: remoteRevision + 1,
+                        updated_at: new Date().toISOString() })
+              .eq("user_id", user.id).eq("revision", remoteRevision)
+              .select("revision").maybeSingle();
+            if (state !== taskCloud) return;
+            if (deleted.error) throw deleted.error;
+            if (!deleted.data) {
+              if (state.retries++ < 3) scheduleTaskCloudSync();
+              setTaskSyncStatus("cloud busy — local changes kept");
+              return;
+            }
+          }
+          state.retries = 0;
+          setTaskSyncStatus(Object.keys(ids).length
+            ? "deletions protected; other changes conflict — local draft kept"
+            : "conflict — local changes kept; cloud unchanged");
+          refreshTaskCloudView();
+          return;
+        }
+      } else if (localChanged) {
+        saveTaskDraft(state);
+      }
+    } else if (!state.ready || state.revision !== remoteRevision ||
+               !sameTaskData(remote, row.data || {})) {
+      topicTasks = remote;
+      state.revision = remoteRevision;
+      state.baseData = taskSnapshot(row.data);
+      refreshNeeded = true;
+      // Repair a deleted task reintroduced by an older client.
+      state.dirty = !sameTaskData(remote, row.data || {});
+      if (state.dirty) saveTaskDraft(state);
     }
 
     if (state.dirty) {
       const version = state.version;
       const nextRevision = state.revision + 1;
-      const snapshot = JSON.parse(JSON.stringify(topicTasks));
+      const snapshot = taskSnapshot(topicTasks);
 
       const saved = await supabaseClient
         .from("user_task_data")
@@ -14001,22 +14116,21 @@ async function syncTasksWithCloud() {
       if (state !== taskCloud) return;
       if (saved.error) throw saved.error;
       if (!saved.data) {
-        setTaskSyncStatus("conflict — local changes kept; cloud unchanged");
+        if (state.retries++ < 3) scheduleTaskCloudSync();
+        setTaskSyncStatus("cloud busy — local changes kept");
         return;
       }
 
       state.revision = Number(saved.data.revision);
+      state.baseData = snapshot;
       state.dirty = state.version !== version;
 
       if (state.dirty) saveTaskDraft(state);
       else clearTaskDraft(state);
     } else {
-      if (!state.ready || state.revision !== Number(row.revision)) {
-        topicTasks = Object.assign(Object.create(null), row.data || {});
-        state.revision = Number(row.revision);
-        refreshNeeded = true;
-      }
+      state.baseData = taskSnapshot(row.data);
     }
+    state.retries = 0;
 
     state.ready = true;
 
@@ -14047,7 +14161,8 @@ supabaseClient.auth.onAuthStateChange(function (event, session) {
 window.addEventListener("online", syncTasksWithCloud);
 
 document.addEventListener("visibilitychange", function () {
-  if (document.visibilityState === "hidden" && taskCloud.dirty) {
+  if ((document.visibilityState === "visible" && taskCloud.userId) ||
+      (document.visibilityState === "hidden" && taskCloud.dirty)) {
     syncTasksWithCloud();
   }
 });

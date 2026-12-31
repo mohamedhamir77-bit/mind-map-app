@@ -321,6 +321,8 @@ function captureMobileNotes() {
 initMobileNotes();
 const INBOX = "__general_task_inbox_v1__";
 const TASK_CATEGORY_REGISTRY = "__standalone_task_categories_v1__";
+const DELETED_TASK_REGISTRY = "__deleted_task_ids_v1__";
+const ALREADY_DELETED = Symbol("already deleted");
 
 function isTaskCategoryKey(key) {
   return typeof key === "string" &&
@@ -382,7 +384,7 @@ function options(topics, categoryNames = {}) {
   const maps = document.createElement("optgroup");
   maps.label = "Mind-map task panels";
   for (const key of new Set(topics)) {
-    if (typeof key !== "string" || !key.trim() || key === INBOX || key === TASK_CATEGORY_REGISTRY) continue;
+    if (typeof key !== "string" || !key.trim() || key === INBOX || key === TASK_CATEGORY_REGISTRY || key === DELETED_TASK_REGISTRY) continue;
     if (isTaskCategoryKey(key)) {
       const name = categoryNames?.[key];
       if (typeof name === "string" && name.trim()) standalone.appendChild(new Option(name, key));
@@ -441,7 +443,7 @@ async function destinationsFor(id) {
   const categories = taskCategoryEntries(tasks.data?.data || {});
   const mindMaps = (maps.data?.data?.topics || []).filter(t =>
     typeof t === 'string' && t.trim() && t !== INBOX &&
-    t !== TASK_CATEGORY_REGISTRY && !isTaskCategoryKey(t));
+    t !== TASK_CATEGORY_REGISTRY && t !== DELETED_TASK_REGISTRY && !isTaskCategoryKey(t));
   return {topics:[...categories.map(([key]) => key),...mindMaps], categoryNames:Object.fromEntries(categories)};
 }
 function hasTask(list, id) {
@@ -460,6 +462,9 @@ async function syncOne(record, topics) {
     if (r.error) throw r.error;
     if (!r.data) throw Error('Open the full library and initialise cloud tasks first.');
     const data = Object.assign(Object.create(null), r.data.data || {});
+    const deleted = data[DELETED_TASK_REGISTRY];
+    if (deleted && Object.prototype.hasOwnProperty.call(deleted, String(task.id)) &&
+        deleted[String(task.id)] === true) return ALREADY_DELETED;
     // Re-check category existence against each freshly read revision so a
     // concurrently deleted category cannot be accidentally recreated by sync.
     const validDestination = record.topic === INBOX ||
@@ -498,7 +503,7 @@ async function refreshAndSync() {
     if (owner !== u.id) return;
     a.topics = topics; a.categoryNames = categoryNames; saveAccount(a); options(topics,categoryNames);
     syncing = true; updateQueue();
-    let n = 0, moved = 0;
+    let n = 0, moved = 0, discarded = 0;
     for (;;) {
       const item = queued(u.id)[0];
       if (!item) break;
@@ -506,12 +511,14 @@ async function refreshAndSync() {
       const destination = await syncOne(item.record, topics);
       // Remove only after a confirmed database write or ID match.
       localStorage.removeItem(item.key);
+      if (destination === ALREADY_DELETED) { discarded++; updateQueue(); continue; }
       n++;
       if (destination === INBOX && item.record.topic !== INBOX) moved++;
       updateQueue();
     }
     if (n) status('Saved to cloud ✓ — ' + n + (n === 1 ? ' task' : ' tasks') + (moved ? '\n' + moved + ' moved to General Task Inbox because the original destination was unavailable.' : ''));
     else if (!$('status').textContent.startsWith('Saved to cloud')) status('Ready. Tasks are saved on this device first.');
+    if (discarded) status($('status').textContent + '\n' + discarded + ' queued task(s) already deleted; not restored.');
   } catch (e) {
     if (!verified && authInvalid(e)) {
       // A confirmed invalid session is different from a network outage.
