@@ -14188,6 +14188,9 @@ cal("calendarDeleteEvent").addEventListener("click",()=>{
   if (!calendarReady() || !calendarEditingEvent) return;
   if (!calendarCurrentEventUnchanged()) { cal("calendarEventError").textContent="This event changed elsewhere. Reopen it first."; return; }
   if (!confirm("Delete this calendar event?")) return;
+  // A confirmed mobile event upload may be retried after a lost response.
+  // Record its deletion so the queued retry cannot bring it back.
+  recordTaskDeletion(calendarRegistry()[calendarEditingEvent]);
   delete calendarRegistry()[calendarEditingEvent]; saveTopicTasks();
   closeCalendarForms(); renderCalendar();
 });
@@ -14344,6 +14347,12 @@ function taskDataWithDeletions(data, ids) {
   for (const key of Object.keys(result)) {
     if (Array.isArray(result[key])) result[key] = prune(result[key]);
   }
+  const events=calendarRegistry(result);
+  if(events){
+    result[CALENDAR_EVENT_REGISTRY]=Object.fromEntries(
+      Object.entries(events).filter(([id])=>ids[id]!==true)
+    );
+  }
   if (Object.keys(ids).length) result[DELETED_TASK_REGISTRY] = ids;
   return result;
 }
@@ -14351,6 +14360,8 @@ function taskDataWithDeletions(data, ids) {
 function taskDataForDeletionComparison(data, ids) {
   const result = taskDataWithDeletions(data, ids);
   delete result[DELETED_TASK_REGISTRY];
+  const events=calendarRegistry(result);
+  if(events&&!Object.keys(events).length)delete result[CALENDAR_EVENT_REGISTRY];
   // Opening an empty panel can create an empty array without a task edit.
   for (const key of Object.keys(result)) {
     if (Array.isArray(result[key]) && !result[key].length) delete result[key];

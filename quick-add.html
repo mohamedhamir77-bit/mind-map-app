@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Add Task</title><link rel="apple-touch-icon" sizes="180x180" href="quick-add-icon.png"><meta name="apple-mobile-web-app-title" content="Add Task"><style>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Quick Add</title><link rel="apple-touch-icon" sizes="180x180" href="quick-add-icon.png"><meta name="apple-mobile-web-app-title" content="Add Task"><style>
 *{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#172033;font:16px system-ui,sans-serif}main{max-width:480px;margin:auto;padding:24px 18px}h1{font-size:30px;margin:8px 0}p{line-height:1.5}form{background:white;border:1px solid #dbe2ea;border-radius:18px;padding:20px;margin:20px 0}label{display:block;font-weight:600;margin:16px 0 6px}input,textarea,select,button{font:inherit;width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:10px;min-height:46px;background:white;color:inherit}textarea{resize:vertical}button{background:#2563eb;color:white;font-weight:600;border:0;margin-top:18px}button:disabled{opacity:.5}#logout{background:transparent;color:#475569;width:auto;margin:0;padding:8px}#status{white-space:pre-wrap;overflow-wrap:anywhere}header{display:flex;justify-content:space-between;align-items:center} [hidden]{display:none!important}a{color:#2563eb}#queue-info{font-size:14px;color:#475569}#offline-info{font-size:13px;color:#475569}#retry{margin:0 0 14px;background:#e7eefb;color:#174ea6}#account{font-size:13px;color:#475569;overflow-wrap:anywhere}#captureDetails{margin-top:14px}#captureDetails summary{color:#475569;font-size:14px;cursor:pointer;line-height:1.5;padding:8px 0;overflow-wrap:anywhere}#destinationLabel{font-weight:600}#capture>label:first-child{margin-top:0}
 
 /* Touch-friendly rich notes within the optional-details panel. */
@@ -29,7 +29,42 @@
 #mobileNoteTools input.mobile-note-custom {width:44px;height:44px;min-height:44px;padding:3px;border:1px solid #64748b;border-radius:8px;flex-shrink:0}
 #noteFormatStatus {font-size:13px;color:#b45309;margin:4px 0}
 #noteFormatStatus:empty {display:none}
-</style></head><body><main><header><small>MY LEARNING LIBRARY</small><button id="logout" hidden>Sign out</button></header><h1>Quick Add Task</h1><p>Capture a task and find it on your iPad or computer.</p><form id="login" hidden><label for="email">Email</label><input id="email" type="email" autocomplete="username" required><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required><button>Sign in</button></form><p id="account" hidden></p><form id="capture" hidden><label for="name">What do you need to do?</label><textarea id="name" rows="3" required maxlength="2000" placeholder="Type or dictate a task"></textarea><details id="captureDetails"><summary>Additional details (optional) · <span id="destinationLabel">General Task Inbox</span></summary><label for="topic">Task destination</label><select id="topic" required></select><label for="priority">Priority</label><select id="priority"><option>Low</option><option selected>Normal</option><option>High</option></select><label for="due">Due date (optional)</label><input id="due" type="date"><label for="notes">Notes (optional)</label><details id="mobileNoteFormatting"><summary>Formatting &amp; colours</summary><div id="mobileNoteTools"></div><p id="noteFormatStatus" role="status"></p></details><div id="notes" contenteditable="true" role="textbox" aria-label="Notes (optional)" aria-multiline="true" spellcheck="true" data-placeholder="Type or dictate additional information"></div></details><button id="save" type="submit">+ Add Task</button></form><p id="status" role="status" aria-live="polite">Connecting…</p><p id="queue-info" hidden></p><button id="retry" hidden>Retry sync</button><p id="offline-info" hidden></p><a href="index.html">Open full library</a></main><script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script>
+/* A thumb-friendly switch; each form retains its unfinished draft when switching. */
+.capture-modes {display:grid;grid-template-columns:1fr 1fr;gap:5px;padding:4px;background:#dfe7f0;border-radius:13px}
+.capture-modes button {margin:0;background:transparent;color:#475569;min-height:46px;padding:10px}
+.capture-modes button[aria-pressed="true"] {background:#fff;color:#1d4ed8;box-shadow:0 1px 3px #0002}
+#capture,#captureEvent {margin-top:12px}
+#captureEvent>label:first-child {margin-top:0}
+#eventDetails {margin-top:14px}
+#eventDetails summary {font-size:14px;color:#475569;cursor:pointer;padding:8px 0;line-height:1.5}
+.event-time-row {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.event-time-row input,#captureEvent input {min-width:0}
+.event-time-row input {display:block;margin-top:6px}
+#saveEvent {background:#0f766e}
+</style></head><body><main><header><small>MY LEARNING LIBRARY</small><button id="logout" hidden>Sign out</button></header><h1>Quick Add</h1><p>Capture a task or calendar event and find it on your iPad or computer.</p><form id="login" hidden><label for="email">Email</label><input id="email" type="email" autocomplete="username" required><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required><button>Sign in</button></form><p id="account" hidden></p>
+<div id="captureModes" class="capture-modes" role="group" aria-label="What to add" hidden>
+  <button id="taskMode" type="button" aria-pressed="true">✓ Task</button>
+  <button id="eventMode" type="button" aria-pressed="false">▦ Event</button>
+</div>
+<form id="capture" hidden><label for="name">What do you need to do?</label><textarea id="name" rows="3" required maxlength="2000" placeholder="Type or dictate a task"></textarea><details id="captureDetails"><summary>Additional details (optional) · <span id="destinationLabel">General Task Inbox</span></summary><label for="topic">Task destination</label><select id="topic" required></select><label for="priority">Priority</label><select id="priority"><option>Low</option><option selected>Normal</option><option>High</option></select><label for="due">Due date (optional)</label><input id="due" type="date"><label for="notes">Notes (optional)</label><details id="mobileNoteFormatting"><summary>Formatting &amp; colours</summary><div id="mobileNoteTools"></div><p id="noteFormatStatus" role="status"></p></details><div id="notes" contenteditable="true" role="textbox" aria-label="Notes (optional)" aria-multiline="true" spellcheck="true" data-placeholder="Type or dictate additional information"></div></details><button id="save" type="submit">+ Add Task</button></form>
+<form id="captureEvent" hidden>
+  <label for="eventTitle">Event name</label>
+  <input id="eventTitle" type="text" required maxlength="200" placeholder="Type or dictate an event">
+  <label for="eventDate">Date</label>
+  <input id="eventDate" type="date" required min="1900-01-01" max="2199-12-31">
+  <details id="eventDetails">
+    <summary>End date, times &amp; notes (optional)</summary>
+    <label for="eventEndDate">To date (inclusive)</label>
+    <input id="eventEndDate" type="date" min="1900-01-01" max="2199-12-31">
+    <div class="event-time-row">
+      <label>From time<input id="eventStartTime" type="time" aria-label="From time"></label>
+      <label>To time<input id="eventEndTime" type="time" aria-label="To time"></label>
+    </div>
+    <label for="eventNotes">Notes (optional)</label>
+    <textarea id="eventNotes" rows="3" maxlength="5000" placeholder="Additional information"></textarea>
+  </details>
+  <button id="saveEvent" type="submit">+ Add Event</button>
+</form><p id="status" role="status" aria-live="polite">Connecting…</p><p id="queue-info" hidden></p><button id="retry" hidden>Retry sync</button><p id="offline-info" hidden></p><a href="index.html">Open full library</a></main><script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script>
 const db = window.supabase?.createClient('https://ozjpfrserwtmceezvalo.supabase.co','sb_publishable_RiJZXka04VC85cVq_hC_GA__fYN3q-Q');
 const $ = id => document.getElementById(id);
 const NOTE_TEXT_COLOURS = [
@@ -322,6 +357,9 @@ initMobileNotes();
 const INBOX = "__general_task_inbox_v1__";
 const TASK_CATEGORY_REGISTRY = "__standalone_task_categories_v1__";
 const DELETED_TASK_REGISTRY = "__deleted_task_ids_v1__";
+const CALENDAR_EVENT_REGISTRY = "__calendar_events_v1__";
+const CALENDAR_IMPORT_REGISTRY = "__calendar_imports_v1__";
+const EVENT_SYNCED = Symbol("calendar event synced");
 const ALREADY_DELETED = Symbol("already deleted");
 
 function isTaskCategoryKey(key) {
@@ -337,6 +375,10 @@ function taskCategoryEntries(data) {
 }
 const ACCOUNT = "quickAddAccount:v1";
 const PREFIX = "quickAddPending:v1:";
+// Separate namespace means an older cached Quick Add cannot mistake an event
+// for a task or consume it from the existing task queue.
+const EVENT_PREFIX = "quickAddEventPending:v1:";
+let captureMode = "task";
 let owner = null, account = null, busy = false, syncing = false, checking = false;
 let storageOK = true, offlineReady = false;
 
@@ -353,25 +395,54 @@ function saveAccount(a) {
   catch { $('offline-info').textContent = 'Could not remember this account for an offline restart.'; }
 }
 function queueKey(id, taskId) { return PREFIX + id + ':' + taskId; }
+function eventQueueKey(id,eventId) { return EVENT_PREFIX + id + ':' + eventId; }
+function mobileDateKey(date=new Date()) {
+  return [date.getFullYear(),String(date.getMonth()+1).padStart(2,"0"),String(date.getDate()).padStart(2,"0")].join("-");
+}
+function mobileValidDate(key) {
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(key||""))return false;
+  const [y,m,d]=key.split("-").map(Number);
+  return y>=1900&&y<=2199&&mobileDateKey(new Date(y,m-1,d,12))===key;
+}
+function mobileValidTime(value) {return typeof value==="string"&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value);}
+function mobileEventError(event) {
+  if(typeof event.title!=="string"||!event.title.trim()||event.title.length>200)return "Enter an event name (up to 200 characters).";
+  if(!mobileValidDate(event.date)||!mobileValidDate(event.endDate))return "Choose valid dates.";
+  if(event.endDate<event.date)return "The end date cannot be before the start date.";
+  if(event.start&&!mobileValidTime(event.start))return "Enter a valid start time.";
+  if(event.end&&(!event.start||!mobileValidTime(event.end)))return "Enter a start time and a valid end time.";
+  if(event.end&&event.endDate===event.date&&event.end<=event.start)return "The end time must be later, or choose a later end date.";
+  if(typeof event.notes!=="string"||event.notes.length>5000)return "Event notes are too long.";
+  return "";
+}
 function queued(id) {
   const out = [];
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
-    if (!key || !key.startsWith(PREFIX + id + ':')) continue;
+    if (!key)continue;
+    const isEvent=key.startsWith(EVENT_PREFIX+id+':');
+    if(!isEvent&&!key.startsWith(PREFIX+id+':'))continue;
     const record = JSON.parse(localStorage.getItem(key));
-    if (!record || record.owner !== id || !record.task?.id || key !== queueKey(id, record.task.id)) {
-      throw Error('A saved task could not be read. Do not clear browser storage.');
+    const entry=isEvent?record?.event:record?.task;
+    if(!record||record.owner!==id||!entry?.id||
+       key!==(isEvent?eventQueueKey(id,entry.id):queueKey(id,entry.id))||
+       typeof record.createdAt!=="string"||
+       (isEvent&&(!/^[0-9a-f-]{36}$/i.test(entry.id)||mobileEventError(entry)))) {
+      throw Error('A saved item could not be read. Do not clear browser storage.');
     }
-    out.push({ key, record });
+    out.push({ key, record, isEvent });
   }
   return out.sort((a,b) => a.record.createdAt.localeCompare(b.record.createdAt));
+}
+function captureCount(tasks,events) {
+  return [tasks?tasks+(tasks===1?" task":" tasks"):"",events?events+(events===1?" event":" events"):""].filter(Boolean).join(" and ");
 }
 function updateQueue() {
   if (!owner) { $('queue-info').hidden = $('retry').hidden = true; return; }
   try {
-    const n = queued(owner).length;
+    const items=queued(owner),events=items.filter(item=>item.isEvent).length,n=items.length;
     $('queue-info').hidden = false;
-    $('queue-info').textContent = n ? n + (n === 1 ? ' task awaiting sync' : ' tasks awaiting sync') + ' · saved on this device' : 'No tasks awaiting sync.';
+    $('queue-info').textContent = n ? captureCount(n-events,events)+' awaiting sync · saved on this device' : 'No items awaiting sync.';
     $('retry').hidden = !n;
     $('retry').disabled = syncing || !navigator.onLine || !db || busy;
   } catch (e) { status(e.message); $('retry').hidden = true; }
@@ -384,7 +455,7 @@ function options(topics, categoryNames = {}) {
   const maps = document.createElement("optgroup");
   maps.label = "Mind-map task panels";
   for (const key of new Set(topics)) {
-    if (typeof key !== "string" || !key.trim() || key === INBOX || key === TASK_CATEGORY_REGISTRY || key === DELETED_TASK_REGISTRY) continue;
+    if (typeof key !== "string" || !key.trim() || key === INBOX || key === TASK_CATEGORY_REGISTRY || key === DELETED_TASK_REGISTRY || key === CALENDAR_EVENT_REGISTRY || key === CALENDAR_IMPORT_REGISTRY) continue;
     if (isTaskCategoryKey(key)) {
       const name = categoryNames?.[key];
       if (typeof name === "string" && name.trim()) standalone.appendChild(new Option(name, key));
@@ -402,26 +473,46 @@ function updateDestinationLabel() {
   $('destinationLabel').textContent = selected?.text || 'General Task Inbox';
 }
 $('topic').addEventListener('change', updateDestinationLabel);
+function setCaptureMode(mode) {
+  captureMode=mode==="event"?"event":"task";
+  $('captureModes').hidden=!owner;
+  $('capture').hidden=!owner||captureMode!=="task";
+  $('captureEvent').hidden=!owner||captureMode!=="event";
+  $('taskMode').setAttribute("aria-pressed",String(captureMode==="task"));
+  $('eventMode').setAttribute("aria-pressed",String(captureMode==="event"));
+  $('save').disabled=!storageOK;
+  $('saveEvent').disabled=!storageOK;
+  if(captureMode==="event"&&!$('eventDate').value)$('eventDate').value=mobileDateKey();
+}
+$('taskMode').onclick=()=>setCaptureMode("task");
+$('eventMode').onclick=()=>setCaptureMode("event");
 function showCapture(a) {
   if (owner && owner !== a.id) clearForm();
   owner = a.id; account = a;
   $('login').hidden = true; $('logout').hidden = false;
   $('account').hidden = false; $('account').textContent = 'Capturing for ' + (a.email || 'your account');
-  $('capture').hidden = false; $('save').disabled = !storageOK;
+  setCaptureMode(captureMode);
   options(a.topics,a.categoryNames);
   updateQueue();
 }
 function showLogin(message) {
   owner = null; account = null;
-  $('login').hidden = false; $('logout').hidden = true; $('capture').hidden = true; $('account').hidden = true;
+  $('login').hidden = false; $('logout').hidden = true; $('account').hidden = true;
+  setCaptureMode('task');
   updateQueue(); status(message);
 }
-function clearForm() {
+function clearTaskForm() {
   $('name').value = ''; resetMobileNotes(); $('due').value = '';
   $('priority').value = 'Normal'; $('topic').value = INBOX;
   $('captureDetails').open = false;
   updateDestinationLabel();
 }
+function clearEventForm() {
+  $('captureEvent').reset();
+  $('eventDate').value=mobileDateKey();
+  $('eventDetails').open=false;
+}
+function clearForm() {clearTaskForm();clearEventForm();setCaptureMode("task");}
 async function verifiedUser() {
   if (!db) throw Error('App connection unavailable. Reopen when online.');
   const r = await db.auth.getUser();
@@ -443,7 +534,7 @@ async function destinationsFor(id) {
   const categories = taskCategoryEntries(tasks.data?.data || {});
   const mindMaps = (maps.data?.data?.topics || []).filter(t =>
     typeof t === 'string' && t.trim() && t !== INBOX &&
-    t !== TASK_CATEGORY_REGISTRY && t !== DELETED_TASK_REGISTRY && !isTaskCategoryKey(t));
+    t !== TASK_CATEGORY_REGISTRY && t !== DELETED_TASK_REGISTRY && t !== CALENDAR_EVENT_REGISTRY && t !== CALENDAR_IMPORT_REGISTRY && !isTaskCategoryKey(t));
   return {topics:[...categories.map(([key]) => key),...mindMaps], categoryNames:Object.fromEntries(categories)};
 }
 function hasTask(list, id) {
@@ -452,10 +543,10 @@ function hasTask(list, id) {
 async function syncOne(record, topics) {
   // Stable IDs make replay safe after an interrupted or unconfirmed request.
   const {owner: id} = record;
-  // Preserve the original capture time, including tasks queued by the
-  // previous offline version (which stored it on the queue record).
-  const task = {...record.task};
-  if (!task.createdAt && record.createdAt) task.createdAt = record.createdAt;
+  const isEvent=!!record.event;
+  const entry={...(isEvent?record.event:record.task)};
+  if (!entry.createdAt && record.createdAt) entry.createdAt = record.createdAt;
+  if(isEvent&&mobileEventError(entry))throw Error("A queued event has invalid details. Do not clear browser storage.");
   for (let attempt = 0; attempt < 5; attempt++) {
     if (!navigator.onLine || owner !== id) throw Error('Sync interrupted.');
     const r = await db.from('user_task_data').select('data,revision').eq('user_id',id).maybeSingle();
@@ -463,28 +554,43 @@ async function syncOne(record, topics) {
     if (!r.data) throw Error('Open the full library and initialise cloud tasks first.');
     const data = Object.assign(Object.create(null), r.data.data || {});
     const deleted = data[DELETED_TASK_REGISTRY];
-    if (deleted && Object.prototype.hasOwnProperty.call(deleted, String(task.id)) &&
-        deleted[String(task.id)] === true) return ALREADY_DELETED;
-    // Re-check category existence against each freshly read revision so a
-    // concurrently deleted category cannot be accidentally recreated by sync.
-    const validDestination = record.topic === INBOX ||
-      (isTaskCategoryKey(record.topic)
-        ? taskCategoryEntries(data).some(([key]) => key === record.topic)
-        : record.topic !== TASK_CATEGORY_REGISTRY && topics.includes(record.topic));
-    const topic = validDestination ? record.topic : INBOX;
-    const existing = Object.keys(data).find(key => hasTask(data[key],task.id));
-    if (existing !== undefined) return existing;
-    if (!Array.isArray(data[topic])) data[topic] = [];
-    data[topic].push(task);
+    if (deleted && Object.prototype.hasOwnProperty.call(deleted, String(entry.id)) &&
+        deleted[String(entry.id)] === true) return ALREADY_DELETED;
+    let destination;
+    if(isEvent){
+      const stored=data[CALENDAR_EVENT_REGISTRY];
+      if(stored!==undefined&&(!stored||typeof stored!=="object"||Array.isArray(stored)))
+        throw Error("Calendar data could not be read. Your saved event is retained.");
+      const events=Object.assign(Object.create(null),stored||{});
+      if(Object.prototype.hasOwnProperty.call(events,entry.id)){
+        if(events[entry.id]?.id!==entry.id)throw Error("Cloud event data conflicts with this event.");
+        return EVENT_SYNCED;
+      }
+      events[entry.id]=entry;
+      data[CALENDAR_EVENT_REGISTRY]=events;
+      destination=EVENT_SYNCED;
+    }else{
+      // Re-check category existence against the freshly read cloud revision.
+      const validDestination = record.topic === INBOX ||
+        (isTaskCategoryKey(record.topic)
+          ? taskCategoryEntries(data).some(([key]) => key === record.topic)
+          : ![TASK_CATEGORY_REGISTRY,DELETED_TASK_REGISTRY,CALENDAR_EVENT_REGISTRY,CALENDAR_IMPORT_REGISTRY].includes(record.topic) && topics.includes(record.topic));
+      const topic = validDestination ? record.topic : INBOX;
+      const existing = Object.keys(data).find(key => hasTask(data[key],entry.id));
+      if (existing !== undefined) return existing;
+      if (!Array.isArray(data[topic])) data[topic] = [];
+      data[topic].push(entry);
+      destination=topic;
+    }
     const revision = Number(r.data.revision);
     if (!Number.isSafeInteger(revision)) throw Error('Invalid cloud revision.');
     if (owner !== id || !navigator.onLine) throw Error('Sync interrupted.');
     const w = await db.from('user_task_data').update({data,revision:revision+1,updated_at:new Date().toISOString()})
       .eq('user_id',id).eq('revision',revision).select('revision').maybeSingle();
     if (w.error) throw w.error;
-    if (w.data) return topic;
+    if (w.data) return destination;
   }
-  throw Error('Cloud tasks are busy. Retry shortly.');
+  throw Error('Cloud data is busy. Retry shortly.');
 }
 async function refreshAndSync() {
   if (syncing || checking || busy || !db || !navigator.onLine) return;
@@ -503,29 +609,29 @@ async function refreshAndSync() {
     if (owner !== u.id) return;
     a.topics = topics; a.categoryNames = categoryNames; saveAccount(a); options(topics,categoryNames);
     syncing = true; updateQueue();
-    let n = 0, moved = 0, discarded = 0;
+    let tasksSaved=0,eventsSaved=0,moved=0,discarded=0;
     for (;;) {
       const item = queued(u.id)[0];
       if (!item) break;
-      status('Synchronising saved tasks…');
+      status('Synchronising saved items…');
       const destination = await syncOne(item.record, topics);
       // Remove only after a confirmed database write or ID match.
       localStorage.removeItem(item.key);
       if (destination === ALREADY_DELETED) { discarded++; updateQueue(); continue; }
-      n++;
-      if (destination === INBOX && item.record.topic !== INBOX) moved++;
+      if(destination===EVENT_SYNCED)eventsSaved++;
+      else{tasksSaved++;if(destination===INBOX&&item.record.topic!==INBOX)moved++;}
       updateQueue();
     }
-    if (n) status('Saved to cloud ✓ — ' + n + (n === 1 ? ' task' : ' tasks') + (moved ? '\n' + moved + ' moved to General Task Inbox because the original destination was unavailable.' : ''));
-    else if (!$('status').textContent.startsWith('Saved to cloud')) status('Ready. Tasks are saved on this device first.');
-    if (discarded) status($('status').textContent + '\n' + discarded + ' queued task(s) already deleted; not restored.');
+    if (tasksSaved||eventsSaved) status('Saved to cloud ✓ — ' + captureCount(tasksSaved,eventsSaved) + (moved ? '\n' + moved + ' moved to General Task Inbox because the original destination was unavailable.' : ''));
+    else if (!$('status').textContent.startsWith('Saved to cloud')) status('Ready. Tasks and events are saved on this device first.');
+    if (discarded) status($('status').textContent + '\n' + discarded + ' queued item(s) already deleted; not restored.');
   } catch (e) {
     if (!verified && authInvalid(e)) {
       // A confirmed invalid session is different from a network outage.
       try { localStorage.removeItem(ACCOUNT); } catch {}
-      showLogin('Sign in again. Any queued tasks are kept for their original account.');
+      showLogin('Sign in again. Any queued items are kept for their original account.');
     } else if (owner) {
-      status('Saved tasks will stay on this device until sync succeeds.\n' + (e.message || 'Connection unavailable.'));
+      status('Saved items will stay on this device until sync succeeds.\n' + (e.message || 'Connection unavailable.'));
     } else {
       showLogin('Connect to the internet and sign in to set up offline capture.');
     }
@@ -550,13 +656,13 @@ $('login').onsubmit = async e => {
 $('logout').onclick = async () => {
   if (busy || syncing || checking) { status('Wait for the current sync to finish before signing out.'); return; }
   if (!db || !navigator.onLine) { status('Connect to the internet to sign out.'); return; }
-  if (queued(owner).length && !confirm('Unsynced tasks are saved on this device. They will sync when you sign into this same account again. Sign out?')) return;
+  if (queued(owner).length && !confirm('Unsynced tasks and events are saved on this device. They will sync when you sign into this same account again. Sign out?')) return;
   busy = true;
   try {
     const r = await db.auth.signOut({scope:'local'});
     if (r.error) throw r.error;
     localStorage.removeItem(ACCOUNT);
-    clearForm(); showLogin('Signed out. Connect and sign in to capture tasks.');
+    clearForm(); showLogin('Signed out. Connect and sign in to capture tasks or events.');
   } catch(e) { status(e.message || 'Sign-out failed.'); }
   finally { busy = false; }
 };
@@ -575,13 +681,29 @@ $('capture').onsubmit = e => {
     status('Could not save to device storage. Your form has been kept; do not close this page.');
     return;
   }
-  clearForm(); updateQueue();
+  clearTaskForm(); updateQueue();
   status(navigator.onLine ? 'Saved on this device. Waiting for cloud sync…' : 'Saved offline ✓ — will sync when you reconnect.');
+  void refreshAndSync();
+};
+$('captureEvent').onsubmit=e=>{
+  e.preventDefault();
+  if(!owner||busy||!storageOK)return;
+  const date=$('eventDate').value;
+  const createdAt=new Date().toISOString();
+  const event={id:crypto.randomUUID(),title:$('eventTitle').value.trim(),date,
+    endDate:$('eventEndDate').value||date,start:$('eventStartTime').value,end:$('eventEndTime').value,
+    notes:$('eventNotes').value.trim(),createdAt};
+  const error=mobileEventError(event);
+  if(error){$('eventDetails').open=true;status(error);return;}
+  try{localStorage.setItem(eventQueueKey(owner,event.id),JSON.stringify({owner,event,createdAt}));}
+  catch{status("Could not save to device storage. Your event form has been kept; do not close this page.");return;}
+  clearEventForm();updateQueue();
+  status(navigator.onLine?"Event saved on this device. Waiting for cloud sync…":"Event saved offline ✓ — will sync when you reconnect.");
   void refreshAndSync();
 };
 $('retry').onclick = () => void refreshAndSync();
 window.addEventListener('online', () => { void installOffline(); void refreshAndSync(); });
-window.addEventListener('offline', () => { if (owner) status('Offline — you can still add tasks.'); updateQueue(); });
+window.addEventListener('offline', () => { if (owner) status('Offline — you can still add tasks and events.'); updateQueue(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshAndSync(); });
 window.addEventListener('storage', e => {
   if (e.key === ACCOUNT) {
@@ -589,12 +711,12 @@ window.addEventListener('storage', e => {
     if (!a && owner) { clearForm(); showLogin('Signed out in another tab.'); }
     else if (a && owner && a.id !== owner) { clearForm(); showLogin('Account changed. Sign in again.'); }
   }
-  if (e.key?.startsWith(PREFIX)) updateQueue();
+  if (e.key?.startsWith(PREFIX)||e.key?.startsWith(EVENT_PREFIX)) updateQueue();
 });
 if (db) db.auth.onAuthStateChange((event) => {
   if (event === 'SIGNED_OUT') {
     try { localStorage.removeItem(ACCOUNT); } catch {}
-    clearForm(); showLogin('Signed out. Your unsynced tasks are retained on this device.');
+    clearForm(); showLogin('Signed out. Your unsynced tasks and events are retained on this device.');
   }
   // Don't await Supabase calls inside its auth callback.
   if (event === 'SIGNED_IN' && !busy && !checking) setTimeout(refreshAndSync,0);
@@ -627,11 +749,11 @@ try {
 const cached = readAccount();
 if (cached) {
   showCapture(cached);
-  status(navigator.onLine ? 'Checking cloud connection…' : 'Offline — you can still add tasks.');
+  status(navigator.onLine ? 'Checking cloud connection…' : 'Offline — you can still add tasks and events.');
 } else {
   showLogin(navigator.onLine ? 'Sign in to Quick Add.' : 'Connect to the internet and sign in once to set up offline capture.');
 }
-if (!storageOK) status('Device storage is unavailable. Enable browser storage before capturing tasks.');
+if (!storageOK) status('Device storage is unavailable. Enable browser storage before capturing tasks or events.');
 void installOffline();
 void refreshAndSync();
 </script></body></html>

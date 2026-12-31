@@ -1,5 +1,5 @@
 // Scoped to Quick Add only. Never cache API calls, credentials or task data.
-const CACHE = 'quick-add-shell-v1';
+const CACHE = 'quick-add-shell-v2';
 const PAGE = new URL('./quick-add.html', self.location.href).href;
 const SDK = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
 self.addEventListener('install', event => {
